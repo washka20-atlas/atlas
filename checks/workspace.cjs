@@ -180,7 +180,7 @@ const camera=p=>p.evaluate(()=>[getComputedStyle(document.getElementById('world'
     await note.locator('textarea').fill('Keep the gap. It makes the missing data visible.');
     await note.locator('button[type=submit]').click();
     await peer.locator('.at-message').filter({hasText:'Keep the gap.'}).waitFor();
-    await card.locator('.ws-point').waitFor();
+    await page.locator('.board-markers[data-screen="gap"] .ws-point').waitFor();
     await page.locator('#navtoggle').click();await page.locator('#fit').click();
     await shot(page,'canvas');
     await shot(peer,'discussion');

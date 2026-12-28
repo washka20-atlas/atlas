@@ -3,7 +3,7 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs/promises');
 const http=require('node:http');
-const {randomUUID}=require('node:crypto');
+const {createHash,randomUUID}=require('node:crypto');
 const {once}=require('node:events');
 const path=require('node:path');
 const os=require('node:os');
@@ -84,10 +84,10 @@ async function place(p){
 }
 async function submit(p,prompt,mode='beside'){
   const card=p.locator('.live-thread');
+  await card.locator('textarea').fill(prompt);
   const type=card.locator('select.live-placement');
   if(mode==='beside')assert.equal(await type.inputValue(),'beside');
   else await type.selectOption(mode);
-  await card.locator('textarea').fill(prompt);
   await card.locator('.live-submit').click();
   const dialog=p.locator('.at-ask');
   await dialog.waitFor();
@@ -96,6 +96,57 @@ async function submit(p,prompt,mode='beside'){
   await button(dialog,mode==='inplace'?'Изменить на месте':'Отправить запрос').click();
   await dialog.waitFor({state:'hidden'});
   assert.equal(await p.locator('body').getAttribute('data-mode'),'canvas');
+}
+async function checkThread(p){
+  await p.waitForFunction(()=>{
+    const thread=document.querySelector('.live-thread'),box=thread.getBoundingClientRect();
+    const top=document.querySelector('#stage').getBoundingClientRect().top;
+    const bottom=document.querySelector('#stage .controls').getBoundingClientRect().top;
+    const accessible=node=>{
+      const r=node.getBoundingClientRect();
+      return node.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+    };
+    const feed=thread.querySelector('.live-feed');
+    return box.top>=top&&box.bottom<bottom&&box.left>=0&&box.right<=innerWidth&&
+      thread.scrollWidth<=thread.clientWidth&&feed.clientHeight>0&&feed.scrollHeight-feed.scrollTop-feed.clientHeight<2&&
+      accessible(thread.querySelector('.live-submit'))&&accessible(thread.querySelector('.live-head .live-actions>button:last-child'));
+  });
+}
+async function reviewNote(p,user,id){
+  const path='/index.html?item='+id;
+  await user.team('profile',{comment_position:'edge',show_resolved:false});
+  const review=await user.api('review',{action:'comment',id,path,title:'Nord · Поездки',screen_id:'one',
+    file:'one.html',screen_title:'Маршрут',selector:'h1',label:'Лофотены · '+('Маршрут').repeat(15),x:.2,y:.32,
+    sha256:createHash('sha256').update(original).digest('hex'),text:'Уточнить название маршрута'});
+  const note=review.comments[0].id;
+  const thread=async()=>(await user.team('state',{board:id})).noteThreads[note];
+  await p.goto(user.origin+path);
+  const card=p.locator('.live-thread');
+  await p.locator('.review-pin').click();
+  await card.getByText('Уточнить название маршрута').waitFor();
+  assert.equal(await thread(),undefined);
+  await card.locator('textarea').fill('Вернусь к названию');
+  await button(card,'Завершить обсуждение').click();
+  await button(card,'Возобновить обсуждение').waitFor();
+  await p.locator('.review-pin').waitFor({state:'hidden'});
+  const value=await user.team('thread',{board:id,id:await thread()});
+  assert.ok(value.closed);
+  assert.deepEqual(value.replies.map(r=>r.resolution),['closed']);
+  await button(card,'Возобновить обсуждение').click();
+  await card.locator('textarea').waitFor();
+  assert.equal(await card.locator('textarea').inputValue(),'Вернусь к названию');
+  await button(card,'Закрыть окно').click();
+  await p.locator('.review-pin').waitFor();
+  const root=await thread();
+  for(let i=1;i<=41;i++)await user.team('message',{board:id,thread:root,text:'Ответ '+i});
+  await p.locator('.review-pin').click();
+  await card.getByText('Ответ 41',{exact:true}).waitFor();
+  await checkThread(p);
+  await shot(p,'history');
+  await user.team('message',{board:id,thread:root,text:'Последний ответ'});
+  await card.getByText('Последний ответ').waitFor();
+  await button(card,'Показать предыдущие').click();
+  await card.getByText('Ответ 1',{exact:true}).waitFor();
 }
 async function scenario(p,q,a,b,board,control){
   for(const [page,user] of [[p,a],[q,b]]){
@@ -107,23 +158,49 @@ async function scenario(p,q,a,b,board,control){
   }
   await q.bringToFront();await place(q);
   const own=p.locator('.live-thread'),other=q.locator('.live-thread');
-  await other.locator('textarea').fill('Сколько стоит поездка? Покажем цену за человека у кнопки?');
+  const firstText='Сколько стоит поездка? Покажем цену за человека у кнопки?';
+  await other.locator('textarea').fill(firstText);
+  await q.keyboard.press('Escape');
+  await other.waitFor({state:'hidden'});
+  await place(q);
+  assert.equal(await other.locator('textarea').inputValue(),firstText);
   await other.locator('.live-submit').click();
   await other.getByText(/^Сколько стоит/).waitFor();
   await other.locator('textarea').fill('Вернусь к этому вопросу');
-  await button(other,'Закрыть обсуждение').click();
+  await button(other,'Перенести ветку влево').click();
+  await button(other,'Перенести ветку вправо').waitFor();
+  await checkThread(q);
+  assert.ok((await other.boundingBox()).x<100);
+  await shot(q,'left');
+  await button(other,'Закрыть окно').click();
+  await other.waitFor({state:'hidden'});
   await q.locator('.ws-point').first().click();
   assert.equal(await other.locator('textarea').inputValue(),'Вернусь к этому вопросу');
   await other.locator('textarea').fill('');
   await p.bringToFront();
-  const pin=p.locator('.card[data-id=one] .ws-point');
+  const pin=p.locator('.board-markers[data-screen=one] .ws-point');
   const transform=()=>p.locator('#world').evaluate(n=>n.style.transform);
   const initialCamera=await transform();
   await pin.click();
   await own.getByText(/^Сколько стоит/).waitFor();
+  await button(own,'Упомянуть участника').click();
+  await p.getByRole('listbox',{name:'Кого упомянуть'}).waitFor();
+  await p.keyboard.press('Escape');
+  await p.getByRole('listbox',{name:'Кого упомянуть'}).waitFor({state:'hidden'});
+  await own.locator('textarea').waitFor();
+  await button(own,'Упомянуть участника').click();
+  await p.getByRole('option',{name:/Оба.*Два помощника/}).click();
+  assert.match(await own.locator('textarea').inputValue(),/@Дизайнер.*@Критик|@Критик.*@Дизайнер/);
+  await button(own,'Запустить двоих').waitFor();
+  await own.locator('textarea').fill('@Лена, да, так проще сравнить даты.');
+  await p.keyboard.press('Enter');
+  await own.getByText('@Лена',{exact:true}).waitFor();
+  await checkThread(p);
+  await shot(p,'reply');
   const prompt='@Дизайнер добавь цену рядом с кнопкой. @Критик проверь узкий экран.';
   await own.locator('textarea').fill(prompt);
   await button(own,'Запустить двоих').waitFor();
+  await checkThread(p);
   await shot(p,'thread');
   await submit(p,prompt);
   await own.locator('.live-job').nth(1).waitFor();
@@ -153,7 +230,8 @@ async function scenario(p,q,a,b,board,control){
   assert.ok(first.right<=second.x||second.right<=first.x||first.bottom<=second.y||second.bottom<=first.y);
   await p.frameLocator('.live-preview iframe').getByRole('button',{name:'К датам'}).waitFor();
   await shot(p,'working');
-  await button(own,'Закрыть обсуждение').click();
+  await button(own,'Закрыть окно').click();
+  assert.equal(await pin.getAttribute('aria-expanded'),'false');
   assert.equal(await transform(),initialCamera);
   assert.equal(await p.locator('.live-preview iframe').count(),0);
   await p.locator('#world:not(.draft-focus)').waitFor({state:'attached'});
@@ -208,30 +286,52 @@ async function scenario(p,q,a,b,board,control){
   await other.getByText('Принято вдвоём · B').waitFor();
   await q.locator('.card.live-approved[data-live-pair=B]').waitFor();
   await shot(q,'approved');
+  await other.locator('textarea').fill('После согласования оставим эту цену');
+  await b.team('profile',{comment_style:'warm',show_resolved:false});
+  await q.locator('html[data-comment-style=warm]').waitFor();
+  await checkThread(q);
+  await shot(q,'warm');
   await button(other,'Завершить обсуждение').click();
   await other.locator('.live-status').waitFor();
+  await q.locator('.ws-point').waitFor({state:'hidden'});
+  await button(other,'Возобновить обсуждение').waitFor();
+  await shot(q,'resolved');
   await p.bringToFront();
   await own.locator('.live-status').waitFor();
   await own.locator(':scope > .live-action').click();
   await own.locator('textarea').waitFor();
+  await q.bringToFront();
+  await other.locator('textarea').waitFor();
+  await q.locator('.ws-point').waitFor();
+  assert.equal(await other.locator('textarea').inputValue(),'После согласования оставим эту цену');
+  await p.bringToFront();
   await submit(p,'Что теперь @Дизайнер посоветуешь?','reply');
   await own.getByText('Оставил бы кнопку внизу.').waitFor();
   const {feed}=await a.team('state',{board});
   assert.equal(feed.filter(e=>e.kind==='message'&&!e.thread).length,1);
   assert.ok(feed.filter(e=>['ask','answer','proposal'].includes(e.kind)).every(e=>e.thread===remote.pins[0].id));
-  await button(own,'Закрыть обсуждение').click();
+  await button(own,'Закрыть окно').click();
   await pin.click();
   await own.getByText('Оставил бы кнопку внизу.').waitFor();
   await p.setViewportSize({width:540,height:730});
-  await p.waitForFunction(()=>document.querySelector('.live-thread').getBoundingClientRect().right<=innerWidth);
+  await checkThread(p);
   await shot(p,'narrow');
+  await p.setViewportSize({width:320,height:500});
+  await checkThread(p);
+  await button(own,'Перенести ветку вверх').click();
+  await button(own,'Перенести ветку вниз').waitFor();
+  await checkThread(p);
+  await shot(p,'small');
+  await p.setViewportSize({width:568,height:360});
+  await checkThread(p);
+  await shot(p,'short');
   await p.setViewportSize({width:1440,height:910});
-  await button(own,'Закрыть обсуждение').click();
+  await button(own,'Закрыть окно').click();
   await p.locator('#fit').click();await p.waitForFunction(()=>!document.getElementById('world').getAnimations().length);
   await place(p);
   await submit(p,'@Дизайнер обнови цену на текущем экране','inplace');
   await own.getByText('Экран обновлён').waitFor();
-  await button(own,'Закрыть обсуждение').click();
+  await button(own,'Закрыть окно').click();
   await p.reload();
   await p.locator('.ws-point.is-past').last().click();
   await own.getByText('Обсуждение прошлой версии').waitFor();
@@ -297,12 +397,12 @@ async function scenario(p,q,a,b,board,control){
       res.end(JSON.stringify({choices:[{message:{content}}]}));
     }
   });
-  let board;
+  let board,id;
   try{
     provider.listen(0,'127.0.0.1');await once(provider,'listening');
     relay=await services(temp);await relay.start();
     a=await client(path.join(temp,'a'));b=await client(path.join(temp,'b'));
-    ({board}=await fixture(a,b,relay,'http://127.0.0.1:'+provider.address().port+'/v1'));
+    ({board,id}=await fixture(a,b,relay,'http://127.0.0.1:'+provider.address().port+'/v1'));
     browser=await pw[engine].launch({headless:true,executablePath:process.env.ATLAS_EXECUTABLE||undefined});
     const options={locale:'ru-RU',viewport:{width:1440,height:910},reducedMotion:'reduce'};
     p=await browser.newPage({...options,colorScheme:'dark'});
@@ -312,12 +412,13 @@ async function scenario(p,q,a,b,board,control){
       page.on('pageerror',e=>errors.push(e.message));
     }
     await scenario(p,q,a,b,board,{finish});
+    await reviewNote(p,a,id);
     assert.deepEqual(errors,[]);
     assert.equal(calls.length,4);
-    console.log('PASS',engine,'thread, remote reader and writer, isolated preview, joint vote, in-place recovery and project return');
+    console.log('PASS',engine,'thread, drafts, review note, remote reader and writer, isolated preview, joint vote, in-place recovery and project return');
   }catch(err){
-    if(p)await shot(p,'failed').catch(()=>{});
-    if(q)await shot(q,'failed-peer').catch(()=>{});
+    if(p)await shot(p,'live-failed').catch(()=>{});
+    if(q)await shot(q,'live-failed-peer').catch(()=>{});
     if(board)console.error(errors,calls,(await a.team('state',{board})).jobs.map(j=>[j.label,j.state,j.step]));
     throw err;
   }finally{

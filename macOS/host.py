@@ -146,8 +146,8 @@ class Handler(BaseHTTPRequestHandler):
                 styles+=('setup.css',)
                 scripts=('setup-art.js','setup-lesson.js','setup.js',*scripts,'library-feed.js')
             else:
-                styles+=('live.css',)
-                scripts+=('workspace.js','activity.js','live.js','mentions.js','chat.js')
+                styles+=('live.css','board-nav.css')
+                scripts+=('board-nav.js','workspace.js','activity.js','live.js','mentions.js','chat-feed.js','chat.js')
             for name in styles+('updates.css',)+scripts+('updates.js',):
                 if not (self.server.assets/'ui'/name).is_file():continue
                 if name.endswith('.css'):

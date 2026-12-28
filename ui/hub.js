@@ -786,7 +786,9 @@ window.createAtlasHub = function (hub) {
       summary.replaceChildren();
       if(prefs.inbox!==false)summary.append(activity('inbox'));
       if(prefs.work!==false)summary.append(activity('work'));
-      const sync=button(team.status||'Личная библиотека',()=>teamPage('servers'),'hub-sync');
+      const transfer=team.rooms?.find(r=>r.progress);
+      const sync=button(window.atlasConnect?.transferLabel(transfer)||team.status||'Личная библиотека',
+        ()=>transfer?window.atlasConnect.open('status',transfer.board):teamPage('servers'),'hub-sync');
       sync.prepend(icon('join'));summary.append(sync);
     }
     const below=!catalog.hidden&&kind!=='trash';

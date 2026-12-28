@@ -12,7 +12,8 @@ from team_store import (PREFIX, SETTINGS, board_id, by_event, digest, local, may
                         save_local, text, uid)
 
 DEFAULT_PROFILE = dict(name='Этот Mac', show_cursor=True, hide_notifications=True,
-                       quiet_start='',quiet_end='',reduce='system',labels='auto')
+                       quiet_start='',quiet_end='',reduce='system',labels='auto',
+                       comment_style='atlas',comment_position='bottom',show_resolved=True)
 LIMITS = dict(initiator='self',reply='ask', variant='ask', external='ask', read='ask', write='ask',
               daily_runs=20, api_limit=0, expiry=60, attachments=False, neighbors=False)
 ACTIONS={'settings','profile','permission','model_check','model_probe','claude_login','model_save','model_remove',
@@ -112,7 +113,7 @@ def invalidate_votes(db,board,screen=None):
 def update_profile(db,args):
     config=profile(db)
     if 'name' in args:config['name']=text(args['name'],80)
-    for k in ('show_cursor','hide_notifications'):
+    for k in ('show_cursor','hide_notifications','show_resolved'):
         if k in args:
             require(type(args[k]) is bool,'Выберите значение переключателя.')
             config[k]=args[k]
@@ -120,7 +121,8 @@ def update_profile(db,args):
         if k in args:
             require(args[k]=='' or re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d',args[k]),'Проверьте время.')
             config[k]=args[k]
-    for k,values in [('language',('system','ru','en')),('reduce',('system','always','never')),('labels',('auto','all','selected'))]:
+    for k,values in [('language',('system','ru','en')),('reduce',('system','always','never')),('labels',('auto','all','selected')),
+                     ('comment_style',('atlas','warm')),('comment_position',('top','edge','bottom'))]:
         if k in args:
             require(args[k] in values,'Проверьте настройки интерфейса.')
             config[k]=args[k]

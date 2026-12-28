@@ -15,7 +15,7 @@ const (
 	leaseTTL    = 90 * time.Second
 	maxLeases   = 256
 	pageCount   = 128
-	pageBytes   = 4 << 20
+	pageBytes   = 512 << 10
 	streamBytes = 24 << 10
 	seqSize     = 8
 )
@@ -127,33 +127,41 @@ func (c *operation) push(maxBytes int64) error {
 	return nil
 }
 
+type pullPage []byte
+
 func (c *operation) pull() error {
 	events := c.bucket.Bucket(eventsBucket)
 	latest := events.Sequence()
-	batch := make([]json.RawMessage, 0, pageCount)
+	parts := [][]byte{[]byte(`{"events":[`)}
 	after := c.after
 	if c.permission != ownerRole {
 		after = max(after, c.state.Start)
 	}
 	if after < latest {
 		cursor := events.Cursor()
-		size := 0
+		count, size := 0, 0
 		start := binary.BigEndian.AppendUint64(nil, after+1)
 		for k, v := cursor.Seek(start); k != nil; k, v = cursor.Next() {
-			if len(batch) == pageCount || len(batch) > 0 && size+len(v) > pageBytes {
+			if count == pageCount || count > 0 && size+len(v) > pageBytes {
 				break
 			}
 			if len(k) != seqSize || binary.BigEndian.Uint64(k) != after+1 || !json.Valid(v) {
 				return errors.New("corrupt journal sequence")
 			}
-			batch = append(batch, bytes.Clone(v))
+			if count > 0 {
+				parts = append(parts, []byte(","))
+			}
+			parts = append(parts, v)
+			count++
 			size += len(v)
 			after++
 		}
-		if len(batch) == 0 {
+		if count == 0 {
 			return errors.New("missing journal event")
 		}
 	}
-	c.result = map[string]any{"events": batch, "latest": latest}
+	parts = append(parts, fmt.Appendf(nil, "],\"latest\":%d}\n", latest))
+	// Copy the validated records once, before the read transaction releases their storage.
+	c.result = pullPage(bytes.Join(parts, nil))
 	return nil
 }

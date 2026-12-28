@@ -65,7 +65,7 @@ A successful request returns HTTP 200 and `{"ok":true}` unless the table specifi
 
 Encode `body` as standard padded Base64 with no line breaks. The encoded string can be up to 4 MiB for `push` and 4 KiB for `presence`. A control request is limited to 8 KiB. A push request can use an additional 4 MiB. The [desktop transport](../macOS/transport.py) signs the ciphertext together with the project, epoch, sender, recipient and operation ID. It splits large changes into individually authenticated packets and verifies the assembled object before use. The relay treats each body as opaque.
 
-A pull page contains up to 128 events or about 4 MiB of serialized events. The first event always fits by itself. Start at the authorized position, persist the last applied sequence number and request more pages while it is below `latest`. If a restored relay reports a lower position, keep local changes and reconcile the histories before resuming uploads.
+A pull page contains up to 128 events or about 512 KiB of serialized events. The first event always fits by itself. Start at the authorized position, persist the last applied sequence number and request more pages while it is below `latest`. If a restored relay reports a lower position, keep local changes and reconcile the histories before resuming uploads.
 
 Open `GET /v1/stream?project=<id>` as a WebSocket with the same bearer header. Subscribe before pulling history, handle duplicates and respond to ping frames. The server sends text frames. Clients use HTTP for writes.
 

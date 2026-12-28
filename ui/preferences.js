@@ -413,17 +413,21 @@ window.atlasPreferences = (() => {
     language.setAttribute('data-atlas-language','');language.disabled=!window.atlasLanguage;
     const reduce=choice({system:'Как в macOS',always:'Всегда',never:'Никогда'},data.profile.reduce||'system');
     const labels=choice({auto:'По масштабу',all:'Все',selected:'Только выбранные'},data.profile.labels||'auto');
-    for(const [key,control] of Object.entries({language,reduce,labels})){
+    const comment_style=choice({atlas:'Атлас',warm:'Тёплый · Claude'},data.profile.comment_style||'atlas');
+    const comment_position=choice({bottom:'На нижней панели',top:'Вверху',edge:'Справа на холсте'},data.profile.comment_position||'bottom');
+    const show_resolved=toggle(data.profile.show_resolved!==false);
+    for(const [key,control] of Object.entries({language,reduce,labels,comment_style,comment_position,show_resolved})){
       control.setAttribute('data-instant','');
       const apply=value=>{
-        control.value=value;
+        if(control.type==='checkbox')control.checked=value;
+        else control.value=value;
         if(key==='language')window.atlasLanguage.set(value);
         data.profile[key]=value;
         window.dispatchEvent(new CustomEvent('atlas-preferences',{detail:data.profile}));
       };
       control.onchange=()=>execute(async()=>{
         const previous=key==='language'?window.atlasLanguage.mode:data.profile[key];
-        const next=control.value;
+        const next=control.type==='checkbox'?control.checked:control.value;
         apply(next);show('Сохраняем…');
         try{await api('profile',{[key]:next});}
         catch(error){apply(previous);throw error;}
@@ -437,7 +441,10 @@ window.atlasPreferences = (() => {
     form.append(note('Изменения применяются сразу. Тема «Авто» следует за macOS. Оформление импортированных экранов сохраняется.'),
       options,row('Язык интерфейса',language,language.disabled?'Переключение языка недоступно в этой версии.':''),
       row('Уменьшить движение',reduce,'При включении переход к найденному кадру происходит сразу.'),
-      row('Подписи кадров',labels),title('Навигация по холсту'),
+      row('Подписи кадров',labels),title('Комментарии на холсте'),
+      row('Оформление веток',comment_style),row('Кнопка комментария',comment_position),
+      row('Показывать решённые ветки',show_resolved,'Влияет только на ваш вид холста.'),
+      title('Навигация по холсту'),
       row('Колесо мыши',mode,'В режиме сдвига Ctrl + колесо меняет масштаб.'),
       note('Два пальца двигают холст. Щипок меняет масштаб у указателя. Esc возвращает управление из прототипа.'));
   }

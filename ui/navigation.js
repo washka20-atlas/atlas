@@ -3,6 +3,14 @@
 /** Shared by the library and an explicitly opened project. */
 window.atlasScope=(()=>{
   const paths={
+  "triangle-alert": '<path d="M10.3 4a2 2 0 0 1 3.4 0l8 14a2 2 0 0 1-1.7 3H4a2 2 0 0 1-1.7-3Z"/><path d="M12 9v4m0 4h.01"/>',
+  "git-merge": '<circle cx="6" cy="6" r="3"/><circle cx="18" cy="18" r="3"/><path d="M6 9v12m0-12a9 9 0 0 0 9 9"/>',
+  "terminal": '<path d="m4 6 6 6-6 6m8 0h8"/>',
+  "arrow-up-right": '<path d="M6 18 18 6M6 6h12v12"/>',
+  "file": '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Zm0 0v6h6"/>',
+  "message-plus": '<path d="M15 4H4a2 2 0 0 0-2 2v15l5-4h11a2 2 0 0 0 2-2v-5M20 2v6m-3-3h6"/>',
+  "more": '<path stroke-width="3" d="M5 12h.01M12 12h.01M19 12h.01"/>',
+  "hide": '<path d="m3 3 18 18M10 5q7-1 12 7l-3 4M6 6q-3 2-4 6 6 9 14 6M10 10a3 3 0 0 0 4 4"/>',
   "messages-square": "<path d=\"M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z\" /><path d=\"M18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1\" />",
   "panel-top": "<rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\" /><path d=\"M3 9h18\" />",
   "rows-2": "<rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\" /><path d=\"M3 12h18\" />",

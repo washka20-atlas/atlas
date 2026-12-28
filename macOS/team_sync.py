@@ -21,6 +21,8 @@ from team_store import (PREFIX, board_id, board_url, check_event, feed, install_
 
 LIVE = ('active','confirming','pending','inviting','invited','receiving')
 TRANSIENT = frozenset(('timeout','network','interrupted'))
+PROGRESS_DELAY = .35
+PROGRESS_INTERVAL = 1.0
 
 
 class Sync:
@@ -33,10 +35,16 @@ class Sync:
         self.threads={}
         self.lock=threading.Lock()
         self.status={}
+        self.progress={}
         self.retries=set()
         self.outgoing={}
         self.clients={}
         self.announced=set()
+
+    @staticmethod
+    def trashed(db,board):
+        meta=variants.record(db,'library-meta',board) or {}
+        return bool(meta.get('trashed') or meta.get('purged'))
 
     def start(self):
         with self.store.db(False) as db:
@@ -428,6 +436,29 @@ class Sync:
         finally:
             db.execute('RELEASE receive_packet')
 
+    def transfer(self,board,client,action,**params):
+        key=(board,action)
+        next_update=time.monotonic()+PROGRESS_DELAY
+
+        def update(size,total):
+            nonlocal next_update
+            now=time.monotonic()
+            if now<next_update or size==total:return
+            next_update=now+PROGRESS_INTERVAL
+            with self.store.changed:
+                self.progress[key]=dict(direction=action,bytes=size,total=total)
+                self.store.notify()
+
+        try:
+            return client.call(action,progress=update,**params)
+        finally:
+            with self.store.changed:
+                if self.progress.pop(key,None):self.store.notify()
+
+    def transferring(self,board):
+        with self.store.changed:
+            return self.progress.get((board,'pull')) or self.progress.get((board,'push'))
+
     def deliver(self,board,client,project,done):
         changed=False
         for _ in range(32):
@@ -435,8 +466,9 @@ class Sync:
             with self.store.db(False) as db:
                 info=room(db,board)
                 packet=db.execute('SELECT op,data FROM team_outbox WHERE board=? ORDER BY seq LIMIT 1',(board,)).fetchone()
+                if packet and self.trashed(db,board):break
             if not packet or not info or info['state']!='active':break
-            client.call('push',project=project,op=packet[0],epoch=info['epoch'],body=packet[1])
+            self.transfer(board,client,'push',project=project,op=packet[0],epoch=info['epoch'],body=packet[1])
             with self.store.db() as db:
                 db.execute('DELETE FROM team_outbox WHERE board=? AND op=?',(board,packet[0]))
             changed=True
@@ -446,10 +478,11 @@ class Sync:
         while not self.store.stopping.is_set():
             with self.store.db(False) as db:
                 info=room(db,board)
-                if not info or info['state'] not in ('active','receiving'):return
-            response=client.call('pull',project=project,after=info['cursor'])
+                if not info or info['state'] not in ('active','receiving') or self.trashed(db,board):return
+            response=self.transfer(board,client,'pull',project=project,after=info['cursor'])
             if not response['events']:return
             with self.store.db() as db:
+                if self.trashed(db,board):return
                 for packet in response['events']:self.replay(db,room(db,board),packet)
             self.store.notify()
             if response['events'][-1]['seq']>=response['latest']:return
@@ -497,7 +530,12 @@ class Sync:
     def listen(self,board,client,current,seed,stream,failures):
         project=current['project']
         next_check=time.monotonic()+12
+        revision=None
         while not self.store.stopping.is_set():
+            if revision!=self.store.serial:
+                revision=self.store.serial
+                with self.store.db(False) as db:
+                    if self.trashed(db,board):return
             if failures:raise failures[0]
             try:notification=json.loads(stream.recv(timeout=.6))
             except TimeoutError:notification={}
@@ -540,6 +578,14 @@ class Sync:
                 with self.store.db(False) as db:
                     info=room(db,board)
                     if not info or info['state'] not in LIVE:return
+                    paused=self.trashed(db,board)
+                if paused:
+                    self.announced.discard(board)
+                    self.set_status(board,'waiting','')
+                    with self.store.changed:
+                        rev=self.store.serial
+                        self.store.changed.wait_for(lambda:self.store.stopping.is_set() or self.store.serial!=rev,12)
+                    continue
                 if info['server'].startswith('iroh://') and not self.internet.enabled:
                     self.set_status(board,'offline','Пробный обмен через интернет выключен на этом Mac.','disabled')
                     with self.store.changed:

@@ -132,7 +132,7 @@ window.atlasCollab=(()=>{
     clearTimeout(pendingOverview);
     const box=await call('dashboard');
     const changed=overview && JSON.stringify(overview.projects)!==JSON.stringify(box.projects);
-    const hash=JSON.stringify([box.profile,box.jobs,box.inbox,box.activity,box.projects,box.status]);
+    const hash=JSON.stringify([box.profile,box.jobs,box.inbox,box.activity,box.projects,box.status,box.rooms?.map(r=>r.progress)]);
     overview=box;
     profile(box.profile);notify(box);
     if(force||hash!==dashboard.last) {
@@ -271,12 +271,14 @@ window.atlasCollab=(()=>{
     const label=byId('teamServer');
     if(info){
       label.hidden=false;
-      const title=info.state==='revoked'?'Доступ отозван':info.error?'Нет связи':info.state!=='active'?'Подключение':
-        info.queued?'В очереди: '+info.queued:info.connection==='online'?'Синхронизировано':'Соединяемся…';
+      const transfer=window.atlasConnect.transferLabel(info);
+      const title=transfer||(info.state==='revoked'?'Доступ отозван':info.error?'Нет связи':info.state!=='active'?'Подключение':
+        info.queued?'В очереди: '+info.queued:info.connection==='online'?'Служба на связи':'Соединяемся…');
+      label.classList.toggle('at-transfer',!!transfer);
       setText(label,title);
       const route=window.atlasPreferences.internet;
-      label.title=info.error||(route.isInternet(info.server)?window.atlasLanguage.t('Через интернет')+' · '+route.ownerId(info.server):info.server);
-      label.classList.toggle('at-alert',!!info.error||!!info.queued);
+      label.title=transfer||info.error||(route.isInternet(info.server)?window.atlasLanguage.t('Через интернет')+' · '+route.ownerId(info.server):info.server);
+      label.classList.toggle('at-alert',!transfer&&(!!info.error||!!info.queued));
       updatePeer(info);
       const viewer=info.role==='viewer'||info.state==='revoked';
       document.body.classList.toggle('team-readonly',viewer);

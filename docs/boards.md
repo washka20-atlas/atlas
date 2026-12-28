@@ -53,6 +53,10 @@ In **Discussions**, open **Versions** if the previews are folded. Use A, B or **
 
 Use the wheel setting if you prefer a mouse wheel to zoom by default. Reduced motion can follow macOS or be set manually. A new gesture interrupts the current camera transition. At small scales Atlas substitutes thumbnails for full previews. Live sessions keep their own DOM state until ended or reloaded.
 
+On **Canvas**, open **Boards** or press `⌘K` to search across projects. On wide windows the last eight open boards appear as tabs. Closing a tab leaves the project in your library. The canvas saves the page and view before switching. Each board loads its own live previews when you return.
+
+**Pages** lists the board’s pages separately from the active page’s screens. Collapse either list, or press `⌘\\` to toggle the whole sidebar. Select **Page actions → Hide page** to hide an entry on this Mac. Open the page menu above the canvas and select a hidden page to bring it back. You can also search for screens on other pages.
+
 Group screens into pages, flows and sections. Each page remembers its view. The player can switch screens across pages and follow links. Back follows the player's navigation history. The canvas retains its own camera.
 
 ### Inspect a control

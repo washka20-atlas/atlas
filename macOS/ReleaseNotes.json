@@ -1,14 +1,18 @@
 {
-  "version": "0.4.3",
-  "build": 9,
+  "version": "0.4.4",
+  "build": 10,
   "en": [
-    "Opt in to beta releases in Settings → Updates. Atlas checks GitHub for a signed update for your Mac and labels the beta before installation. Stable releases remain the default.",
-    "Switching off beta releases removes the offer and keeps your installed version. A newer stable release can replace it.",
-    "Improved Claude Code sign-in checks for local assistants. The official command-line tool manages your sign-in on your Mac."
+    "Use Boards or ⌘K on the canvas to switch projects. Keep several boards in tabs, collapse the page list, or hide a page just for yourself.",
+    "Click the comment tool or press C to start a thread on a screen. Move the thread, resolve it, and show it again from Comments. Adjust the style and button position under Appearance.",
+    "Filter chat by people or assistants. Read each answer separately, see which request failed and review a retry for just that assistant.",
+    "Slow transfers can continue beyond 30 seconds while data is moving. Atlas shows transfer progress. Update the owner’s Mac or your self-hosted relay as well as both clients.",
+    "Fixed subscription sign-in for Claude Code with the default macOS login keychain."
   ],
   "ru": [
-    "В «Настройках» → «Обновления» можно включить бета-версии. Атлас проверяет на GitHub подпись обновления для вашего Mac и помечает бету перед установкой. По умолчанию доступны только стабильные версии.",
-    "При отключении бета-версий предложение исчезает. Установленная версия останется до выхода более новой стабильной.",
-    "Улучшили проверку входа для помощников Claude Code. Входом управляет официальная программа на вашем Mac."
+    "Переключайтесь между проектами через «Доски» или ⌘K на холсте. Доски открываются во вкладках. Список страниц можно свернуть, отдельную страницу — скрыть только у себя.",
+    "Нажмите C или кнопку комментария и укажите элемент на экране. Ветку можно переместить, завершить и вернуть из списка комментариев. Оформление и положение кнопки меняются в настройках внешнего вида.",
+    "В чате можно отдельно показать людей или помощников. У каждого помощника свой ответ. При ошибке можно проверить и повторить запрос только к нему.",
+    "Передача по медленной сети продолжается дольше 30 секунд, пока идут данные. Атлас показывает объём передачи. Обновите оба Mac и свою службу обмена, если используете отдельный сервер.",
+    "Исправили вход по подписке Claude Code через стандартную связку ключей macOS."
   ]
 }

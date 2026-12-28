@@ -15,7 +15,7 @@ from team_changes import (action_anchor, apply_resolution, conflict_status, path
                           select_primary, snapshot)
 from team_store import (PREFIX, SETTINGS, Store, board_id, board_url, by_event, check_event, digest,
                         get_version, local, may_edit, now, packed, pins, remember_version, require,
-                        room, save_local, store_event, text, uid)
+                        room, save_local, store_event, text, thread_closed, uid)
 from team_sync import Sync
 
 ACTIVITY_LIMIT=500
@@ -121,6 +121,9 @@ class Team:
         if info['server'].startswith('iroh://') and not self.sync.internet.enabled:
             result.update(connection='offline',error='Пробный обмен через интернет выключен на этом Mac.')
             issue='disabled'
+        elif progress:=self.sync.transferring(board):
+            result.update(connection='transferring',error='',progress=progress)
+            issue=''
         result.update(issue=issue,can_reconnect=self.sync.can_reconnect(info,issue))
         if info['state']=='receiving':
             # Only committed pieces of this snapshot count, not the position in the relay journal.
@@ -187,7 +190,7 @@ class Team:
                                  FROM team_rooms r"""):
             board=row['board']
             shared.add(board)
-            if row['state'] in ('revoked','denied'):continue
+            if row['state'] in ('revoked','denied') or self.sync.trashed(db,board):continue
             info=self.room_info(db,board,dict(row))
             rooms.append(dict(info,board=board))
             if info['pending'] or info['state'] in ('pending','receiving'):
@@ -241,11 +244,12 @@ class Team:
         conflict_status(db,board,entries)
         if args.get('event'):return dict(board=board,feed=entries)
         repo=local(db,'repo:'+board,{})
+        notes={} if args.get('before') else note_threads(db,board)
         return dict(board=board,room=info,profile=team_settings.profile(db),actor=actor,feed=entries,
                     inplace=team_settings.supports_inplace(self.store,db,board),
                     pins=[] if args.get('before') else pins(db,board),
                     activity=[] if args.get('before') else live_activity.activity(self.jobs,db,board,actor),
-                    noteThreads={} if args.get('before') else note_threads(db,board),
+                    noteThreads=notes,closedNotes=[nid for nid,mid in notes.items() if thread_closed(db,board,mid)],
                     repository=dict(configured=bool(repo.get('root')),files=len(repo.get('paths',[]))),
                     rules=local(db,'rules:'+board,SETTINGS),jobs=self.jobs.list(db,board),
                     models=self.jobs.choices(db,board),rev=self.store.serial,more=more)

@@ -69,14 +69,15 @@ window.createAtlasWorkspace=function(ui){
   options.append(byId('teamServer'),theme,invite,profile);
   bar.append(origin,nav,options);header.before(bar);
   const tools=stage.querySelector('.controls');
-  const pin=tool('map-pin','Оставить метку',()=>window.atlasReview.discussPoint());
+  const pin=tool('message-plus','Добавить комментарий',()=>window.atlasReview.discussPoint());
   pin.id='discussionPin';pin.setAttribute('aria-pressed','false');
   const ask=button('',()=>ui.askSelection(),'ws-ask');
   ask.append(icon('sparkles'),el('span','','Спросить ИИ'));ask.setAttribute('aria-label','Спросить ИИ о выделении');
   tools.prepend(pin,el('i','divider'));tools.append(ask);
   const live=window.createAtlasLive(ui,{options,tool,editable,drawVotes,refreshBallots});
   pin.setAttribute('aria-keyshortcuts','C');
-  pin.title='Оставить метку · C';
+  pin.title='Добавить комментарий · C';
+  const boards=window.createBoardNav(ui,{bar,origin,nav,header,live,pin,tools,mode});
 
   function mode(name,restored){
     if(!name)return page;
@@ -97,6 +98,7 @@ window.createAtlasWorkspace=function(ui){
     document.body.dataset.discussion='';
     page=name;
     document.body.dataset.mode=name;
+    boards.mode(name);
     for(const key of Object.keys(modes))byIdInNav(key).setAttribute('aria-pressed',String(key===name));
     side.inert=stage.inert=!canvas;
     rail.hidden=versions.hidden=!chat;jobs.hidden=name!=='jobs';
@@ -117,7 +119,9 @@ window.createAtlasWorkspace=function(ui){
     if(e.defaultPrevented||e.isComposing||e.repeat||e.altKey||e.shiftKey||playerId||
        e.target.closest('input,textarea,select,[contenteditable=true],dialog')||document.querySelector('dialog[open]'))return;
     if(e.metaKey||e.ctrlKey){
-      if(e.key.toLowerCase()==='k'){
+      if(e.code==='KeyK'&&page==='canvas'){
+        e.preventDefault();boards.choose();
+      }else if(e.key.toLowerCase()==='k'){
         e.preventDefault();mode('chat');search.hidden=false;drawer('rail');search.focus();search.select();
       }
       return;
@@ -149,6 +153,7 @@ window.createAtlasWorkspace=function(ui){
     num.hidden=!count;
     pin.disabled=ask.disabled=!editable();
     invite.hidden=!!state.room&&state.room.role!=='owner';
+    boards.update(box,state);
     invite.title=window.atlasLanguage.t('Пригласить')+' · '+scope.label({board:current(),title:visibleBoardName(),...state.room});
     live.update(state);
     selection();
@@ -408,7 +413,20 @@ window.createAtlasWorkspace=function(ui){
       controls.append(b);
     }
     target.hidden=!screens.length;
-    target.replaceChildren(head(el('strong','','Ваш голос'),heading),controls);
+    if(target===vote&&page==='canvas'){
+      const key=JSON.stringify(screens.map(s=>s.id));
+      const wasOpen=target.dataset.screens===key&&target.querySelector('[aria-expanded=true]');
+      const required=editable()&&!owner&&chosen<0&&(peer>=0||screens.length>1);
+      const toggle=button('',()=>expand(controls.hidden),'board-vote');
+      toggle.append(icon('check-check'),el('strong','','Решение команды'),heading,icon('chevron-down'));
+      function expand(value){
+        controls.hidden=!value;
+        toggle.setAttribute('aria-expanded',String(value));
+      }
+      expand(!!(required||wasOpen||focus));
+      target.dataset.screens=key;
+      target.replaceChildren(toggle,controls);
+    }else target.replaceChildren(head(el('strong','','Ваш голос'),heading),controls);
     if(focus)[...controls.children].find(n=>n.dataset.choice===focus)?.focus({preventScroll:true});
   }
   function drawPins(points,table){
@@ -426,7 +444,9 @@ window.createAtlasWorkspace=function(ui){
       existing.delete(event.id);
       marker.classList.toggle('is-closed',!!event.closed);
       marker.classList.toggle('is-past',historical);
-      marker.textContent=event.closed?'✓':String(i+1);
+      marker.hidden=event.closed&&state.profile.show_resolved===false;
+      marker.textContent=event.closed?'✓':state.profile.comment_style==='warm'?Array.from(event.name)[0]:String(i+1);
+      marker.setAttribute('aria-expanded',String(live.thread()===event.id));
       marker.dataset.id=event.id;
       marker.title=(event.closed?window.atlasLanguage.t('Обсуждение завершено')+' · ':'')+event.name+' · '+event.text.slice(0,200);
       if(historical)marker.title=window.atlasLanguage.t('Обсуждение прошлой версии')+' · '+marker.title;
@@ -436,7 +456,8 @@ window.createAtlasWorkspace=function(ui){
       marker.style.left='calc('+x+'% + '+shift+'px * var(--read-scale,1))';
       marker.style.top=historical?'calc(38px * var(--read-scale,1))':y+'%';
       marker.onpointerdown=e=>e.stopPropagation();
-      if(marker.parentNode!==s.area)s.area.append(marker);
+      const layer=window.atlasReview.markerLayer(s);
+      if(marker.parentNode!==layer)layer.append(marker);
     }
     for(const n of existing.values())n.remove();
   }
@@ -447,7 +468,7 @@ window.createAtlasWorkspace=function(ui){
     const screens=selected.map(id=>records.get(id)).filter(Boolean);
     const ids=[...new Set([...selected,...taskScreens.map(s=>s.id),...points.map(e=>e.anchor.id),...live.screenIds()])];
     const change=state.feed.findLast(e=>['vote','decision','rules'].includes(e.kind));
-    const key=JSON.stringify([current(),ids,points.map(e=>[e.id,e.closed]),change?.id,state.rules,state.room?.role,state.room?.state]);
+    const key=JSON.stringify([page,current(),ids,state.profile.comment_style,state.profile.show_resolved,points.map(e=>[e.id,e.closed]),change?.id,state.rules,state.room?.role,state.room?.state]);
     if(!force&&key===stamp&&lastDom===data)return;
     const run=++request;
     lastDom=data;stamp=key;
@@ -503,7 +524,7 @@ window.createAtlasWorkspace=function(ui){
       const peopleKey=JSON.stringify([state.profile.name,state.models,state.room?.state,state.room?.role,state.room?.peer_name,!!state.room?.presence]);
       if(peopleKey!==lastPeople){lastPeople=peopleKey;showPeople();}
       if(vote.parentNode!==versions)versions.append(vote);
-    }else if(page==='canvas'&&vote.parentNode!==panel)panel.append(vote);
+    }else if(page==='canvas'&&!panel.contains(vote))panel.querySelector('.at-composer').before(vote);
     if(changed)vote.hidden=true;
     refreshBallots(changed);
   }

@@ -82,6 +82,13 @@ async function transfer(guest,board,show){
   assert.ok(await progress.isHidden()&&await retry.isHidden());
   assert.doesNotMatch(await panel.innerText(),/%|из 0|iroh:\/\/|atlas:\/\/|[a-f0-9]{64}/);
   await shot(guest,'waiting');
+  const progressState={...copy,connection:'transferring',progress:{direction:'pull',bytes:131072,total:524288}};
+  await show(progressState);
+  await panel.getByText('Получаем изменения · 128 / 512 КиБ',{exact:true}).waitFor();
+  assert.equal(await progress.getAttribute('value'),'131072');
+  assert.equal(await progress.getAttribute('max'),'524288');
+  assert.ok(await retry.isHidden());
+  await shot(guest,'progress');
   await show({...copy,transfer:{received:2,total:9}});
   await panel.getByText('2 из 9',{exact:true}).waitFor();
   assert.equal(await progress.getAttribute('value'),'2');
@@ -119,6 +126,9 @@ async function transfer(guest,board,show){
   await panel.getByText('Пробный обмен через интернет выключен на этом Mac.').waitFor();
   assert.ok(await retry.isHidden()&&await button(panel,'Через интернет').isVisible());
   assert.doesNotMatch(await panel.innerText(),/автоматически/);
+  await show({state:'active',connection:'transferring',progress:{direction:'push',bytes:131072,total:524288},issue:'',error:'',can_reconnect:false});
+  await panel.getByText('Отправляем изменения · 128 / 512 КиБ',{exact:true}).waitFor();
+  assert.ok(await retry.isHidden());
   await show(null);
   await panel.getByText('Служба на связи').waitFor();
   assert.ok(await progress.isHidden()&&await retry.isHidden());

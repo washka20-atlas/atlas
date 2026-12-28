@@ -177,6 +177,30 @@ class TransportTests(unittest.TestCase):
             unpack(secrets.token_bytes(32), self.owner, self.project, 3, first)
 
 
+    def test_progress_preserves_block_boundaries_and_detects_interruption(self):
+        from io import BytesIO
+        from transport import _blocks, _response, TRANSFER_BLOCK
+
+        data = {"text": "р" * (TRANSFER_BLOCK + 3)}
+        body = json.dumps(data, ensure_ascii=False).encode()
+        writes = []
+        chunks = list(_blocks(body, lambda n, size: writes.append((n, size))))
+        self.assertEqual(b"".join(chunks), body)
+        self.assertTrue(all(0 < len(chunk) <= TRANSFER_BLOCK for chunk in chunks))
+        self.assertEqual(writes[-1], (len(body), len(body)))
+        for length in (len(body), None):
+            reader = BytesIO(body)
+            reader.length, reader.status = length, 200
+            reads = []
+            self.assertEqual(_response(reader, lambda n, size: reads.append((n, size))), data)
+            self.assertEqual(reads[0], (TRANSFER_BLOCK, length))
+            self.assertEqual(reads[-1], (len(body), length))
+        reader = BytesIO(body[:-4])
+        reader.length, reader.status = len(body), 200
+        with self.assertRaises(RelayError) as caught:
+            _response(reader, lambda *_: None)
+        self.assertEqual(caught.exception.code, "interrupted")
+
     def test_links_and_fingerprints(self):
         values = dict(url="https://relay.example", project=self.project, invite=self.invite,
                       owner=self.owner, role="editor", pin="")

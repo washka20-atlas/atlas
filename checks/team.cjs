@@ -43,15 +43,151 @@ async function shot(page,id) {
   }
 }
 
+async function checkDiscussion(page,peer,composer,a,board){
+  const filters=page.getByRole('group',{name:'Фильтр сообщений'});
+  const feed=page.getByLabel('История обсуждения');
+  const post=feed.getByRole('article').filter({hasText:'Compare the two options.'});
+  const actions=button(post,'Обсудить');
+  const request=feed.getByRole('article').filter({hasText:'How should we handle a mismatched address?'});
+  assert.equal(await button(request,'Открыть задачу').count(),1);
+  await request.getByText('Готово',{exact:true}).waitFor();
+  await request.getByText('Confirm address',{exact:true}).waitFor();
+  for(let n=0;n<2;n++){
+    await button(filters,'Люди').click();
+    assert.equal(await request.count(),0);
+    await post.waitFor();
+    await button(filters,'Помощники').click();
+    assert.equal(await post.count(),0);
+    await request.waitFor();
+    assert.equal(await feed.getByText('ИИ',{exact:true}).count(),2);
+    await button(filters,'Все').click();
+    assert.equal(await composer.inputValue(),'Unsent draft');
+  }
+  await post.hover();
+  const opacity=()=>actions.evaluate(b=>getComputedStyle(b.parentElement).opacity);
+  assert.equal(await opacity(),'1');
+  await composer.hover();
+  if(await page.evaluate(()=>matchMedia('(hover:hover) and (pointer:fine)').matches))assert.equal(await opacity(),'0');
+  await actions.focus();
+  assert.equal(await opacity(),'1');
+  await actions.press('Enter');
+  await button(page,'К общему чату').waitFor();
+  assert.equal(await composer.inputValue(),'');
+  await composer.fill('Draft in a separate thread');
+  await button(page,'К общему чату').click();
+  assert.equal(await composer.inputValue(),'Unsent draft');
+  await shot(peer,'chat-light');
+  await button(filters,'Помощники').click();
+  await peer.getByLabel('Сообщение команде').fill('New message while filtered');
+  await peer.getByLabel('Сообщение команде').press('Enter');
+  await peer.getByText('New message while filtered',{exact:true}).waitFor();
+  const recent=s=>s.feed.find(m=>m.text==='New message while filtered');
+  const latest=recent(await waitForRoom(a,board,recent));
+  assert.equal(await post.count(),0);
+  await page.evaluate(id=>window.atlasCollab.reveal(id),latest.id);
+  assert.equal(await button(filters,'Все').getAttribute('aria-pressed'),'true');
+  await feed.locator('.at-found').getByText('New message while filtered',{exact:true}).waitFor();
+  await actions.focus();
+  await peer.getByLabel('Сообщение команде').fill('Review again');
+  await peer.getByLabel('Сообщение команде').press('Enter');
+  await feed.getByText('Review again',{exact:true}).waitFor();
+  assert.ok(await actions.evaluate(n=>document.activeElement===n));
+  await actions.click();
+  assert.equal(await composer.inputValue(),'Draft in a separate thread');
+  await button(page,'К общему чату').click();
+}
+
+async function checkTouchChat(browser,opts,a,board,errors){
+  const phone=await browser.newPage({...opts,hasTouch:true,viewport:{width:390,height:844}});
+  phone.on('pageerror',err=>errors.push(err.message));
+  try{
+    await phone.goto(a.origin+'/index.html?item='+board+'#panel=chat');
+    const feed=phone.getByLabel('История обсуждения');
+    await feed.getByText('1 ответ из 2').waitFor();
+    const retry=button(feed,'Повторить запрос');
+    await retry.scrollIntoViewIfNeeded();
+    await shot(phone,'chat-touch');
+    await phone.setViewportSize({width:320,height:680});
+    const filters=phone.getByRole('group',{name:'Фильтр сообщений'});
+    await button(filters,'Люди').tap();
+    const post=feed.getByRole('article').filter({hasText:'New message while filtered'});
+    await button(post,'Обсудить').tap();
+    await button(phone,'К общему чату').tap();
+    assert.equal(await button(filters,'Люди').getAttribute('aria-pressed'),'true');
+    await button(post,'Спросить ИИ').tap();
+    assert.equal(await phone.getByLabel('Вопрос или задание').inputValue(),'New message while filtered');
+    await phone.keyboard.press('Escape');
+    await button(filters,'Помощники').tap();
+    await retry.waitFor();
+    assert.ok(await phone.locator('#teamPanel').evaluate(n=>[n,...n.querySelectorAll('.at-feed,.at-composer')].every(e=>e.scrollWidth<=e.clientWidth+1)));
+  }finally{await phone.close();}
+}
+
+async function checkAssistantFailure({page,peer,a,board,calls,model,browser,opts,errors}){
+  await a.team('permission',{board,model,policy:{initiator:'team',reply:'allow'}});
+  const {models}=await a.team('state',{board});
+  const question='Which address should be selected by default?';
+  await page.evaluate(()=>window.atlasLanguage.set('ru'));
+  await page.locator('#mode-chat').click();
+  const feed=page.getByLabel('История обсуждения');
+  const before=calls.length;
+  await a.team('ask',{board,models:models.map(m=>m.id),mode:'both',text:question,anchor:{id:'alternate'}});
+  const request=feed.getByRole('article').filter({hasText:question});
+  await request.getByText('1 ответ из 2').waitFor();
+  const problem=feed.getByRole('article').filter({hasText:'Сервис не принял ключ API.'});
+  await problem.getByText('Ответ другого помощника сохранён.').waitFor();
+  const other=peer.getByLabel('История обсуждения').getByRole('article').filter({hasText:'Сервис не принял ключ API.'});
+  await other.waitFor();
+  assert.equal(await button(other,'Повторить запрос').count(),0);
+  assert.equal(await button(other,'Настроить помощника').count(),0);
+  await shot(page,'chat-failure');
+  await checkTouchChat(browser,opts,a,board,errors);
+  await button(problem,'Настроить помощника').click();
+  const name=page.getByLabel('Имя в обсуждениях');
+  assert.equal(await name.inputValue(),'Design');
+  await page.keyboard.press('Escape');
+  await name.waitFor({state:'hidden'});
+  await button(problem,'Повторить запрос').click();
+  const modal=page.getByRole('dialog',{name:'Спросить ИИ'});
+  assert.equal(await modal.getByLabel('Вопрос или задание').inputValue(),question);
+  assert.equal(await modal.getByLabel('Формат').inputValue(),'single');
+  assert.equal(await modal.locator('.at-picks input:checked').count(),1);
+  await button(modal,'Проверить запрос').click();
+  await button(modal,'Отправить запрос').waitFor();
+  assert.equal(calls.length,before+2);
+  await page.keyboard.press('Escape');
+  assert.equal(calls.length,before+2);
+  await button(problem,'Повторить запрос').click();
+  await button(modal,'Проверить запрос').click();
+  await button(modal,'Отправить запрос').click();
+  await waitForRoom(a,board,s=>s.jobs.some(j=>j.title===question&&j.model===model&&j.state==='completed'));
+  assert.deepEqual(calls.slice(before+2),['Design']);
+  await page.locator('#mode-chat').click();
+  const preserved=feed.getByText('Keep the original address until the user confirms.',{exact:true});
+  assert.equal(await preserved.count(),2);
+  assert.equal(await request.count(),2);
+  assert.equal(await page.getByLabel('Сообщение команде').inputValue(),'My original draft');
+  await page.locator('#mode-canvas').click();
+  await page.evaluate(()=>window.atlasLanguage.set('en'));
+}
+
 (async()=>{
   const temp=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'atlas-chat-')));
   let relay,a,b,browser,page,peer;
   const calls=[];
+  let rejectNext=false;
   const models=http.createServer(async(req,res)=>{
+    if(req.method==='GET'){
+      res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify({data:[{id:'Design'}]}));return;
+    }
     let body='';
     for await(const chunk of req)body+=chunk;
     const q=JSON.parse(body),prompt=q.messages[0].content;
     calls.push(q.model);
+    if(q.model==='Design'&&rejectNext){
+      rejectNext=false;
+      res.writeHead(401);res.end();return;
+    }
     let response=q.model==='Design'?'Present both addresses and highlight what changed.':'Keep the original address until the user confirms.';
     if(prompt.includes('ATLAS_DRAFT'))response='Show both addresses. Keep the entered value selected until the user confirms the change.';
     if(prompt.includes('ATLAS_REVIEW'))response='APPROVE';
@@ -156,9 +292,11 @@ async function shot(page,id) {
     await page.locator('#at-chat').click();
     await page.getByText('Обе модели согласны').waitFor();
     assert.equal(calls.length,5);
+    await checkDiscussion(page,peer,composer,a,board);
     await button(page,'Показать два мнения').click();
-    await page.getByText('Present both addresses and highlight what changed.',{exact:true}).waitFor();
-    await page.getByText('Keep the original address until the user confirms.',{exact:true}).waitFor();
+    const opinions=page.getByRole('dialog',{name:'Два мнения'});
+    await opinions.getByText('Present both addresses and highlight what changed.',{exact:true}).waitFor();
+    await opinions.getByText('Keep the original address until the user confirms.',{exact:true}).waitFor();
     await page.keyboard.press('Escape');
     await composer.fill('@Review Double-check this.');
     await composer.press('Enter');
@@ -223,6 +361,8 @@ async function shot(page,id) {
     await button(page.locator('.team-dialog'),'Allow once').click();
     await task.filter({hasText:'Done'}).waitFor();
     assert.equal(calls.length,6);
+    rejectNext=true;
+    await checkAssistantFailure({page,peer,a,board,calls,model:localModel.id,browser,opts,errors});
     await a.team('rules',{board,accept:'both',develop:'both'});
     const openChoice=async p=>{
       await p.evaluate(()=>window.atlasCanvas.compare('address','alternate'));
@@ -286,7 +426,7 @@ async function shot(page,id) {
     assert.equal((await incoming('Status update')).preview,'Status update');
     assert.equal((await incoming('atlas://invite#example')).preview,undefined);
     assert.deepEqual(errors,[]);
-    console.log('PASS team: two Mac profiles, text, inspector, draft, model preview, dual confirmation, English, mobile');
+    console.log('PASS team: two Mac profiles, inspector, draft, filters, two answers and consensus, failed assistant, targeted retry, English, touch');
   }catch(error){
     if(page)await shot(page,'failed');
     if(peer)await shot(peer,'peer-failed');

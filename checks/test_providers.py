@@ -346,7 +346,10 @@ class CLITests(unittest.TestCase):
             verify.assert_called_once_with(self.temp/'claude')
             self.assertEqual(env["USER"],env["LOGNAME"])
             args,_=providers._sandbox(self.temp/'claude','claude',work,True,offline=True)
-            self.assertNotIn("network-outbound",args[args.index("-p")+1])
+            offline_profile=args[args.index("-p")+1]
+            self.assertNotIn("network-outbound",offline_profile)
+            self.assertIn(f"KEYCHAIN={keychain}",args)
+            self.assertEqual([line for line in offline_profile.splitlines() if "KEYCHAIN" in line],rules)
 
     def test_claude_status_is_local_and_excludes_identity(self):
         config=dict(kind="claude",path=str(self.temp/'claude'))

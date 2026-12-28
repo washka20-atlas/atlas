@@ -329,6 +329,14 @@ window.atlasConnect = (() => {
   async function cancelInvitation(ctx){
     await api('reject',{board:ctx.board});ctx.link='';refresh();await track(ctx);
   }
+  function transferLabel(room){
+    const p=room?.progress;
+    if(!p)return '';
+    const t=window.atlasLanguage.t;
+    const label=t(p.direction==='push'?'Отправляем изменения':'Получаем изменения');
+    const size=n=>Math.ceil(n/1024);
+    return label+' · '+size(p.bytes)+(p.total?' / '+size(p.total):'')+' '+t('КиБ');
+  }
   function connectionMap(ctx,room){
     const trial=internet.isInternet(room.server);
     const local=el('span','','Этот Mac'),host=literal(trial?internet.ownerId(room.server):new URL(room.server).host);
@@ -360,18 +368,20 @@ window.atlasConnect = (() => {
     const {title,count,progress,warning,help}=ctx.transfer;
     const {received=0,total=0}=room.transfer||{};
     const packets=total?received+' из '+total:received?String(received):'Ждём первый пакет…';
-    const paused=['offline','error'].includes(room.connection);
+    const active=room.progress;
+    const paused=!active&&['offline','error'].includes(room.connection);
     const resume=paused&&['network','interrupted','timeout'].includes(room.issue);
     function update(node,text){
       if(node.textContent!==window.atlasLanguage.t(text))node.textContent=text;
       node.hidden=!text;
     }
-    update(title,paused?'Передача приостановлена':'Получаем общую копию…');
+    update(title,transferLabel(room)||(paused?'Передача приостановлена':'Получаем общую копию…'));
     update(count,packets);
-    progress.hidden=!total;
-    if(total){
-      progress.max=total;progress.value=received;
-      progress.setAttribute('aria-valuetext',packets);
+    progress.hidden=!total&&!active;
+    progress.setAttribute('aria-valuetext',transferLabel(room)||window.atlasLanguage.t(packets));
+    if(active&&!active.total)progress.removeAttribute('value');
+    else if(total||active){
+      progress.max=active?.total||total;progress.value=active?.bytes||received;
     }
     if(!paused&&status.classList.contains('ac-error'))message();
     update(warning,paused?safeError(room.error||'Нет связи со службой'):'');
@@ -431,9 +441,9 @@ window.atlasConnect = (() => {
       screen('Подключение проекта',notice('Ждём подтверждения устройства…'));
       return;
     }
-    const connected=room.connection==='online';
+    const connected=room.connection==='online'||!!room.progress;
     const state={online:'Служба на связи',offline:'Нет связи со службой',waiting:'Подключение…',error:'Ошибка обмена'};
-    const rows=[el('h3','',state[room.connection]||'Проверяем соединение'),
+    const rows=[el('h3','',transferLabel(room)||state[room.connection]||'Проверяем соединение'),
       item('Общая копия',literal(name||'—')),connectionMap(ctx,room),
       item('Изменений в очереди',room.queued)];
     // A live status refresh can arrive between pointerdown and click on the footer.
@@ -445,7 +455,7 @@ window.atlasConnect = (() => {
       if(room.error)content.append(hint(safeError(room.error)));
       content.append(note(trial?'Для обмена откройте Атлас на обоих Mac и разрешите пробную связь.':'Изменения хранятся на этом Mac. После восстановления связи обмен продолжится автоматически.'));
     }
-    else content.append(notice(room.queued?'Передаём сохранённые изменения.':'Очередь пуста. Получение данных службой не подтверждает, что коллега их уже просмотрел.'));
+    else if(!room.progress)content.append(notice(room.queued?'Передаём сохранённые изменения.':'Очередь пуста. Получение данных службой не подтверждает, что коллега их уже просмотрел.'));
     if(reuse)return;
     if(owner)footer.append(button('Участники и доступ',()=>settings('devices')));
     if(trial)footer.append(button('Через интернет',()=>settings('internet')));
@@ -470,7 +480,7 @@ window.atlasConnect = (() => {
       // Обрыв связи не должен сбрасывать сверку слов или заменять кнопку под указателем.
       const live=['receiving','active'].includes(room.state);
       const key=JSON.stringify([room.state,room.role,room.peer_role,room.server,room.pending,room.words,
-        live&&[room.connection,room.issue,room.error,room.transfer,room.queued,room.peer_name,!!room.presence]]);
+        live&&[room.connection,room.issue,room.error,room.transfer,room.progress,room.queued,room.peer_name,!!room.presence]]);
       const focused=document.activeElement;
       if(key!==ctx.roomKey){
         if(ctx.roomState!==room.state){
@@ -498,5 +508,5 @@ window.atlasConnect = (() => {
       }
     }
   }
-  return {open:(action,board='',context={})=>perform(()=>begin(action,board,context))};
+  return {transferLabel,open:(action,board='',context={})=>perform(()=>begin(action,board,context))};
 })();

@@ -165,6 +165,22 @@ class Exchange(unittest.TestCase):
         self.a.call('model_remove',model=provider['id'])
         self.wait(self.b,lambda s:not s['models'])
 
+    def test_local_trash_pauses_only_this_copy(self):
+        self.share()
+        ready = self.wait(self.b,lambda s:s['inplace'] and not s['room']['queued'])
+        self.b.api('library-meta?id='+self.board,{'trashed':True})
+        self.assertNotIn(self.board,[r['board'] for r in self.b.call('dashboard')['rooms']])
+        paused = self.wait(self.b,lambda s:s['room']['connection']=='waiting')['room']
+        self.assertEqual(paused['error'],'')
+        self.assertEqual(ready['room']['peer'],paused['peer'])
+        self.a.call('message',board=self.board,text='После паузы')
+        self.wait(self.a,lambda s:not s['room']['queued'])
+        self.assertEqual(self.b.call('state',board=self.board)['room']['cursor'],paused['cursor'])
+        self.b.api('library-meta?id='+self.board,{'trashed':False})
+        result=self.wait(self.b,lambda s:any(e.get('text')=='После паузы' for e in s['feed']))
+        self.assertEqual(result['room']['state'],'active')
+        self.assertEqual(sum(e.get('text')=='После паузы' for e in result['feed']),1)
+
     def test_delivery_offline_and_revocation(self):
         invitation=self.share()
         self.a.call('message',board=self.board,text='Это приватный вопрос',anchor={'id':'one','label':'Карточка'})

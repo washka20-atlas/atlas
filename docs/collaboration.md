@@ -27,6 +27,10 @@ The provider describes its [public relays](https://docs.iroh.computer/add-a-rela
 
 After consent, Atlas can resume that route for active projects on subsequent launches. **Settings → Over the internet** lets you pause trial connections on this Mac. This leaves private-network and self-hosted connections alone. Check the queue before quitting or switching devices.
 
+Starting in 0.4.4, slow transfers display the volume sent or received for the current request. A full request can run for longer than 30 seconds if bytes keep flowing. The relay limits each journal page to about 512 KiB with room for one older, larger event. After a disconnect, Atlas retries the unfinished page from the last saved sequence. Update the owner's Mac in internet and private-network modes, or upgrade the Linux relay if you host it separately. The service indicator shows connectivity to that relay. A teammate can still be offline.
+
+Moving a shared copy to Trash pauses its local exchange. Restore it to resume. Other boards keep their own connections.
+
 If **Receiving shared copy** pauses, keep Atlas open on both Macs. **Project connection** shows how many packets have been saved once the first one arrives. After repeated network failures without progress, the guest opens a fresh connection and resumes from the last saved packet. Choose **Reconnect** to try sooner. You can close the window during transfer. An approved guest can resume without another invitation.
 
 A certificate mismatch or revoked access cannot be resolved by reconnecting. Verify the destination with the owner before continuing. Update both Macs if you take turns hosting projects.
@@ -63,9 +67,13 @@ In **Invitations and devices**, the owner can reject a pending device or revoke 
 
 ## Discuss a screen
 
-On **Canvas**, press `C` or choose **Place a pin** in the bottom toolbar. Click a control, type your comment and press Enter. Click the numbered marker to read replies or write another. Escape dismisses the card. **Resolve discussion** marks it complete and cancels pending automatic replies. A new message or **Reopen discussion** reopens the thread. A gray marker near the top of a screen points to an earlier revision. Select the current version explicitly before requesting another edit.
+On **Canvas**, press `C` or choose **Add comment**. Click a control, type your comment and press Enter. Click the numbered marker to read replies or write another. Escape dismisses the card. **Resolve discussion** marks it complete and cancels pending automatic replies. A new message or **Reopen discussion** reopens the thread. A gray marker near the top of a screen points to an earlier revision. Select the current version explicitly before requesting another edit.
 
-Select **Discuss on canvas** on an existing element comment to start a conversation from it. The original review remains in **Comments**. Resolving a conversation leaves the separate review decision intact.
+Use **Comments** to find open threads and toggle resolved ones. Choose **Settings → Appearance and controls → Canvas comments** to switch between the Atlas and warm styles and move the comment button to the top, right edge or bottom. These settings are local to your Mac.
+
+For a formal review of an element, use **Comments → Review with MCP**. Select **Discuss on canvas** on an existing element comment to start a conversation from it. The original review remains in **Comments**. Resolving a conversation leaves the separate review decision intact.
+
+Use the **People** and **Assistants** filters to narrow the feed. A failed assistant has its own error card. A retry opens a new request for review and preserves the other reply. Check the context and any attachments before sending again.
 
 Use **Chat** for a side panel, or switch to **Discussions** for a full conversation with A/B previews. Enter sends a message. Shift-Enter adds a line. **Discuss** opens a thread. Drafts remain separate per project and thread in the current window. Choose **Attach A** or **Attach B** even before typing. You can inspect another version without changing this choice. Detaching a screen leaves its HTML out of the next request. The preview shows what the selected assistants will receive. For a tracked change with a return reason and a code handoff, use [element comments](boards.md) on the canvas.
 

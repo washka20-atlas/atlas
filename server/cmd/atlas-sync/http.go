@@ -3,9 +3,13 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"log"
 	"mime"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +20,7 @@ import (
 const (
 	maxRequests       = 16
 	maxTransfers      = 4
+	transferBlock     = 16 << 10
 	requestsPerSecond = 120
 	joinsPerSecond    = 10
 	burstSeconds      = 2
@@ -57,6 +62,37 @@ func newRelay(cfg config, db *bolt.DB) *relay {
 		requests: make(chan struct{}, maxRequests), transfers: make(chan struct{}, maxTransfers)}
 }
 
+type transferBody struct {
+	io.Reader
+	control *http.ResponseController
+}
+
+func (body transferBody) Read(buf []byte) (int, error) {
+	deadline := time.Now().Add(requestTimeout)
+	if err := body.control.SetReadDeadline(deadline); err != nil {
+		return 0, fmt.Errorf("set transfer read deadline: %w", err)
+	}
+	// net/http starts the response deadline as soon as the headers arrive.
+	if err := body.control.SetWriteDeadline(deadline); err != nil {
+		return 0, fmt.Errorf("set acknowledgement deadline: %w", err)
+	}
+	return body.Reader.Read(buf[:min(len(buf), transferBlock)])
+}
+
+func (page pullPage) write(w http.ResponseWriter) error {
+	w.Header().Set("Content-Length", strconv.Itoa(len(page)))
+	control := http.NewResponseController(w)
+	for block := range slices.Chunk(page, transferBlock) {
+		if err := control.SetWriteDeadline(time.Now().Add(requestTimeout)); err != nil {
+			return fmt.Errorf("set transfer write deadline: %w", err)
+		}
+		if _, err := w.Write(block); err != nil {
+			return fmt.Errorf("write journal page: %w", err)
+		}
+	}
+	return nil
+}
+
 func respond(w http.ResponseWriter, data any, err error) {
 	status := http.StatusOK
 	if err != nil {
@@ -72,8 +108,13 @@ func respond(w http.ResponseWriter, data any, err error) {
 		}
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	if err := json.NewEncoder(w).Encode(data); err != nil {
+	if page, ok := data.(pullPage); ok {
+		err = page.write(w)
+	} else {
+		w.WriteHeader(status)
+		err = json.NewEncoder(w).Encode(data)
+	}
+	if err != nil {
 		log.Printf("Failed to send response: %v", err)
 	}
 }
@@ -159,7 +200,8 @@ func (s *relay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *relay) post(w http.ResponseWriter, r *http.Request, in request) {
 	slots := s.requests
 	limit := int64(maxControl)
-	if in.action == "push" || in.action == "pull" {
+	transfer := in.action == "push" || in.action == "pull"
+	if transfer {
 		slots = s.transfers
 		if in.action == "push" {
 			limit += maxEvent
@@ -176,7 +218,11 @@ func (s *relay) post(w http.ResponseWriter, r *http.Request, in request) {
 		respond(w, nil, tooLarge)
 		return
 	}
-	if err := in.read(http.MaxBytesReader(w, r.Body, limit)); err != nil {
+	var body io.Reader = http.MaxBytesReader(w, r.Body, limit)
+	if transfer {
+		body = transferBody{body, http.NewResponseController(w)}
+	}
+	if err := in.read(body); err != nil {
 		respond(w, nil, err)
 		return
 	}

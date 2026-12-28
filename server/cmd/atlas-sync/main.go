@@ -128,6 +128,13 @@ func healthcheck(c config) error {
 
 func noRedirect(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
 
+func (s *relay) publicServer() *http.Server {
+	return &http.Server{
+		Handler: s, ReadHeaderTimeout: headerTimeout, ReadTimeout: requestTimeout,
+		WriteTimeout: requestTimeout, IdleTimeout: idleTimeout, MaxHeaderBytes: maxHeaders,
+	}
+}
+
 func serve(ctx context.Context, c config, listener net.Listener) (err error) {
 	if c.cert != "" {
 		certificate, err := tls.LoadX509KeyPair(c.cert, c.key)
@@ -151,10 +158,7 @@ func serve(ctx context.Context, c config, listener net.Listener) (err error) {
 		return errors.Join(err, listener.Close())
 	}
 	s := newRelay(c, db)
-	public := &http.Server{
-		Handler: s, ReadHeaderTimeout: headerTimeout, ReadTimeout: requestTimeout,
-		WriteTimeout: requestTimeout, IdleTimeout: idleTimeout, MaxHeaderBytes: maxHeaders,
-	}
+	public := s.publicServer()
 	local := &http.Server{Handler: http.HandlerFunc(s.localAPI), ReadHeaderTimeout: adminTimeout,
 		ReadTimeout: adminTimeout, WriteTimeout: adminTimeout, IdleTimeout: adminTimeout, MaxHeaderBytes: maxHeaders}
 	exits := make(chan error, 2)

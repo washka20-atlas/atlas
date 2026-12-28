@@ -42,12 +42,85 @@
       'Выбрать этот холст, экран и комментарии для проверки в локальном клиенте MCP.';
     button.setAttribute('aria-pressed',String(bound));
   }
+  // Sibling layers follow the same camera but cannot be clipped or covered by an iframe.
+  function markerLayer(s){
+    if(!s.markers?.isConnected){
+      s.markers=el('div','board-markers');world.append(s.markers);
+    }
+    const layer=s.markers;
+    layer.dataset.screen=s.id;layer.dataset.page=s.page;layer.hidden=s.page!==activePage;
+    Object.assign(layer.style,{left:s.x+'px',top:(s.y+HEAD)+'px',width:s.w+'px',height:(s.h-HEAD)+'px'});
+    return layer;
+  }
+  const threads=el('div','review-threads'),prefs=el('div','review-options');
+  const resolved=el('button'),configure=el('button','','Оформление веток');
+  const create=el('button','action primary','Добавить комментарий');
+  const legacy=panel.querySelector('button.primary');
+  legacy.className='review-legacy';legacy.textContent='Замечание для MCP';
+  prefs.append(resolved,configure);
+  list.before(prefs,threads);panel.querySelector('footer').append(create);
+  create.onclick=()=>{panel.close();discussPoint();};
+  let view,stamp='';
+  function caption(){
+    const total=notes.length+(view?.pins.length||0);
+    trigger.setAttribute('aria-label',picking?'Отменить выбор':'Комментарии');
+    trigger.title=picking?'Отменить выбор':'Комментарии';
+    trigger.replaceChildren(window.atlasScope?.icon('messages-square')||toolIcon('panel-left'),el('span','',trigger.title));
+    if(total&&!picking)trigger.append(el('small','',total));
+  }
+  function discussions(state,pin,settings){
+    const next=JSON.stringify([state.board,state.profile.show_resolved,state.pins,state.closedNotes,pin.disabled]);
+    if(stamp===next)return;
+    stamp=next;
+    view={pins:state.pins,closed:new Set(state.closedNotes),visible:state.profile.show_resolved!==false};
+    create.disabled=legacy.disabled=pin.disabled;
+    configure.onclick=()=>{panel.close();settings();};
+    resolved.onclick=guarded(async()=>{
+      await window.atlasHost.api('team',{action:'profile',show_resolved:!view.visible});
+    });
+    syncThreads();
+  }
+  function syncThreads(){
+    caption();
+    const visible=view?.visible!==false;
+    const points=view?.pins||[];
+    let done=points.filter(p=>p.closed).length;
+    notes.forEach((note,i)=>{
+      const closed=view?.closed.has(note.id)||note.status==='done';
+      if(closed)done++;
+      const pin=world.querySelector('.review-pin[data-note="'+CSS.escape(note.id)+'"]');
+      if(pin){pin.hidden=closed&&!visible;pin.classList.toggle('is-closed',!!closed);}
+      const row=list.children[i];
+      if(row)row.hidden=closed&&!visible;
+    });
+    resolved.hidden=done===0;
+    resolved.textContent=window.atlasLanguage.t(visible?'Скрыть решённые':'Показать решённые')+' · '+done;
+    resolved.setAttribute('aria-pressed',String(visible));
+    list.hidden=!notes.length&&points.length>0;
+    threads.replaceChildren();
+    for(const [i,p] of points.entries()){
+      if(p.closed&&!visible)continue;
+      const s=records.get(p.anchor.id);
+      const b=el('button','review-entry');
+      const detail=el('span');
+      detail.append(rawNode('strong','',p.name),rawNode('span','',p.text),rawNode('small','',s?.title||p.anchor.id));
+      b.append(el('b','',p.closed?'✓':String(i+1)),detail);
+      b.classList.toggle('is-closed',p.closed);
+      b.onclick=guarded(async()=>{
+        panel.close();
+        if(s)focusCard(s.id);
+        await window.atlasCollab.openPin({id:p.id});
+      });
+      threads.append(b);
+    }
+    if(!visible&&done&&done===notes.length+points.length)threads.append(el('p','','Все ветки решены'));
+  }
   function apply(result) {
     if(result.board_id!==currentCatalogKey())return;
     ++activeRequest;selected=result.selected?.id||'';
     notes=result.comments;
     bridgeLabel();
-    trigger.textContent=picking?'Отменить выбор':('Комментарии'+(notes.length?' · '+notes.length:''));
+    caption();
     document.querySelectorAll('.review-pin').forEach(n=>n.remove());
     list.replaceChildren();
     if(!notes.length)list.append(el('p','','Здесь появятся замечания к элементам этого холста.'));
@@ -128,8 +201,9 @@
         if(window.atlasCollab?.openPin)return discuss();
         openList();show.focus();
       });
-      s.area.append(pin);
+      markerLayer(s).append(pin);
     });
+    syncThreads();
   }
   function mode(value,share=false){
     if(discussion&&!value&&toastCycle===hintID)byId('toast').hidden=true;
@@ -137,7 +211,7 @@
     byId('discussionPin')?.setAttribute('aria-pressed',String(discussion));
     document.body.classList.toggle('review-picking',value);
     trigger.setAttribute('aria-pressed',String(value));
-    trigger.textContent=value?'Отменить выбор':'Комментарии'+(notes.length?' · '+notes.length:'');
+    caption();
   }
   function discussPoint(){
     mode(!discussion,true);
@@ -158,7 +232,7 @@
   }
   trigger.onclick=()=>picking?mode(false):openList();
   panel.querySelector('footer button').onclick=()=>panel.close();
-  panel.querySelector('button.primary').onclick=()=>{panel.close();mode(true);tell('Нажмите на элемент внутри экрана. Esc — отменить.');};
+  legacy.onclick=()=>{panel.close();mode(true);tell('Нажмите на элемент внутри экрана. Esc — отменить.');};
   button.onclick=guarded(async()=>{
     const current=info(),disconnect=selected===current.id;
     button.disabled=true;
@@ -290,7 +364,7 @@
     if(current.id && current.id===selected)
       selectionQueue=selectionQueue.catch(()=>{}).then(()=>api(current.id,{...current,action:'select_screen'})).catch(report);
   }
-  window.atlasReview={refresh,bridgeLabel,selection,discussPoint,openList,cancelPick:()=>{if(picking)mode(false);},find:(frame,n)=>queryLive(frame,{atlasReview:'find',selector:n.selector,label:n.label}),liveScript:';(()=>{'+reviewLabel.toString()+';('+liveListener.toString()+')('+locate.toString()+','+flash.toString()+');})();'};
+  window.atlasReview={markerLayer,discussions,refresh,bridgeLabel,selection,discussPoint,openList,cancelPick:()=>{if(picking)mode(false);},find:(frame,n)=>queryLive(frame,{atlasReview:'find',selector:n.selector,label:n.label}),liveScript:';(()=>{'+reviewLabel.toString()+';('+liveListener.toString()+')('+locate.toString()+','+flash.toString()+');})();'};
   setInterval(()=>{if(panel.open && !panel.querySelector('form') && !document.hidden)refresh(true);},1500);
   window.addEventListener('focus',()=>{if(!panel.querySelector('form'))refresh(true);});
   document.addEventListener('visibilitychange',()=>{if(!document.hidden && !panel.querySelector('form'))refresh(true);});

@@ -115,6 +115,26 @@ class Recovery(unittest.TestCase):
             with self.assertRaises(ValueError):self.call('internet_reconnect',board=board)
             self.assertIs(self.team.sync.internet.guests[self.url],initial)
 
+    def test_transfer_replaces_stale_error_and_clears_after_interruption(self):
+        board=self.invite()
+        self.online(board)
+        sync=self.team.sync
+        status=('offline','Служба не ответила вовремя.','timeout')
+        def interrupted(action,progress,**_):
+            progress(32768,524288)
+            room=self.status(board)
+            self.assertEqual(room['connection'],'transferring')
+            self.assertEqual(room['progress'],dict(direction=action,bytes=32768,total=524288))
+            self.assertFalse(room['can_reconnect'] or room['error'] or room['issue'])
+            raise transport.RelayError('interrupted')
+        import team_sync
+        with patch.object(sync,'connection',return_value=status),patch.object(team_sync,'PROGRESS_DELAY',0):
+            for action in ('push','pull'):
+                with self.assertRaises(transport.RelayError):
+                    sync.transfer(board,SimpleNamespace(call=interrupted),action)
+                self.assertNotIn('progress',self.status(board))
+                self.assertEqual(self.status(board)['issue'],'timeout')
+
     def test_resume_partial_snapshot_with_live_sibling(self):
         other=self.invite()
         self.online(other)

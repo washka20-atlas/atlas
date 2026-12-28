@@ -174,7 +174,7 @@ body[data-mode=chat] #teamPanel .ws-section{
 .ws-choices{display:grid;gap:4px}
 .ws-choices .at-line{justify-content:space-between;overflow-wrap:anywhere;gap:9px}
 .ws-vote{padding:18px 20px;border-top:1px solid var(--ws-border);background:var(--ws-surface);display:grid;gap:11px}
-.ws-vote[hidden],#teamPanel:has(#at-element[aria-selected=true],#at-jobs[aria-selected=true])>.ws-vote{display:none}
+.ws-vote[hidden],#teamPanel:has(#at-element[aria-selected=true],#at-jobs[aria-selected=true]) .ws-vote{display:none}
 .ws-vote .ws-head strong{font-size:13px;letter-spacing:-.02em;flex:none}
 .ws-vote .ws-head small{text-align:right;font-size:11.5px}
 .ws-vote .ws-head .ws-approved{color:var(--ws-mint);font-weight:580}
@@ -232,7 +232,7 @@ body[data-mode] #teamPanel .at-composer .at-primary{background:var(--ws-accent);
 body[data-mode] #teamPanel .at-composer .at-primary:disabled{opacity:.42}
 body[data-mode] .at-live:not(:empty){padding:0 var(--ws-padding);max-height:22%;overflow:auto}
 body[data-mode=canvas] #teamPanel{--ws-padding:16px;font-size:13.5px}
-body[data-mode=canvas] #teamPanel>.ws-vote{padding:12px 16px}
+body[data-mode=canvas] #teamPanel .ws-vote{padding:8px 16px}
 body[data-mode=canvas] #teamPanel .at-composer{margin-bottom:13px}
 body[data-mode=canvas] #teamPanel .at-tabs [role=tab]{font-size:13px}
 body[data-mode=canvas] #teamPanel .at-threadbar{padding-block:7px}
@@ -252,7 +252,7 @@ body[data-mode=canvas] .controls .ws-ask:hover{background:var(--ws-strong)}
   min-width:28px;height:28px;place-items:center;border-radius:50% 50% 50% 0;padding:0 5px;background:#ca481d;color:#fff;
   font:650 13px Onest,sans-serif;border:2px solid white;box-shadow:0 1px 6px #0004}
 .ws-point:hover,.ws-point:focus-visible{background:#9e3714}
-:is(.card.engaged,body.presenting,.overview) .ws-point{display:none}
+body.presenting .ws-point{display:none}
 body[data-mode] #teamPanel .ws-small-left,body[data-mode] #teamPanel .ws-small-right,.ws-side .ws-small-left,.ws-side .ws-small-right{display:none}
 @container(max-width:670px){
   body[data-mode=canvas] .controls .ws-ask span{display:none}
@@ -289,7 +289,7 @@ body[data-mode] #teamPanel .ws-small-left,body[data-mode] #teamPanel .ws-small-r
   body[data-mode=canvas] #teamPanel .at-feed{padding-block:6px}
   body[data-mode=canvas] #teamPanel .at-tabs [role=tab]{padding-block:9px}
   body[data-mode=canvas] #teamPanel .at-composer{padding-block:6px;margin-block:5px;gap:3px}
-  body[data-mode=canvas] #teamPanel>.ws-vote{padding-block:9px;gap:4px}
+  body[data-mode=canvas] #teamPanel .ws-vote{padding-block:9px;gap:4px}
   body[data-mode=canvas] .ws-vote button.ws-choice{min-height:30px}
 }
 body[data-mode] .at-message.at-found{background:none;box-shadow:-3px 0 var(--ws-accent);padding-left:12px;margin-left:-15px}
@@ -303,11 +303,6 @@ body[data-mode] .ws-person .ws-tool{flex:none}
 .at-pin-target span:first-of-type{flex:none}
 body[data-mode] #teamPanel .at-input textarea:focus-visible{outline:none}
 body[data-mode] #teamPanel .at-composer:focus-within{box-shadow:0 0 0 2px var(--ws-tint)}
-body[data-mode] .at-message[data-kind=ask]{border-top:1px solid var(--ws-border);margin-top:7px;padding-top:16px}
-body[data-mode] .at-message[data-kind=ask] .at-avatar{color:var(--ws-accent);background:var(--ws-tint);border-radius:8px}
-body[data-mode] .at-message[data-kind=ask] .at-copy>p{font-weight:550}
-body[data-mode] .at-message[data-kind=answer] .at-avatar.at-peer-model{color:var(--ws-sun);background:var(--ws-sun-bg)}
-body[data-mode] .at-message[data-kind=answer] .at-line{background:var(--ws-tint);color:var(--ws-accent);border-color:transparent;margin-top:4px}
 body[data-mode] .at-message[data-kind=consensus]{background:color-mix(in srgb,var(--ws-mint-bg) 60%,transparent);border-radius:12px;padding:12px}
 body[data-mode] .at-message[data-kind=consensus] .at-avatar{background:var(--ws-surface)}
 body[data-mode] .at-ask .at-field:has(input[type=checkbox]){flex-wrap:wrap}

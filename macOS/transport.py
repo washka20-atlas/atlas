@@ -34,6 +34,7 @@ PRESENCE_SECONDS = 15
 TIMEOUT = 10
 # The iroh helper may take 12s to open a stream before the TLS handshake.
 INTERNET_TIMEOUT = 20
+TRANSFER_BLOCK = 32 << 10
 CHUNK = MAX_BODY * 3 // 4 - 256
 PART = struct.Struct("!16sHH")
 STAMP = struct.Struct("!Q")
@@ -426,14 +427,33 @@ def _position(value):
     return type(value) is int and 0 <= value < 1 << 64
 
 
-def _response(response):
+def _blocks(body, progress):
+    # A single sendall timeout covers the whole buffer, even while the socket makes progress.
+    view = memoryview(body)
+    for start in range(0, len(view), TRANSFER_BLOCK):
+        end = min(start + TRANSFER_BLOCK, len(view))
+        yield view[start:end]
+        if progress:
+            progress(end, len(view))
+
+
+def _response(response, progress=None):
     status = response.status
     expected = response.length
     if 300 <= status < 400:
         raise RelayError("redirect", status)
     if expected is not None and expected > MAX_JSON:
         raise RelayError("too_large", status)
-    raw = response.read(MAX_JSON + 1)
+    if progress:
+        raw = bytearray()
+        while len(raw) <= MAX_JSON:
+            block = response.read1(min(TRANSFER_BLOCK, MAX_JSON + 1 - len(raw)))
+            if not block:
+                break
+            raw.extend(block)
+            progress(len(raw), expected)
+    else:
+        raw = response.read(MAX_JSON + 1)
     if len(raw) > MAX_JSON:
         raise RelayError("too_large", status)
     if expected is not None and len(raw) != expected:
@@ -501,7 +521,7 @@ class Relay:
             finally:
                 del self._channel.session
 
-    def call(self, action: str, **kwargs) -> dict:
+    def call(self, action: str, *, progress=None, **kwargs) -> dict:
         try:
             _check_request(action, kwargs)
         except RelayError:
@@ -516,9 +536,12 @@ class Relay:
         client.set_debuglevel(0)
         headers = {**self._auth, "Host": self._target.netloc, "Content-Type": "application/json"}
         try:
+            if action == "push" and len(body) > TRANSFER_BLOCK:
+                headers["Content-Length"] = str(len(body))
+                body = _blocks(body, progress)
             client.request("POST", "/v1/" + action, body, headers)
             with client.getresponse() as response:
-                data = _response(response)
+                data = _response(response, progress if action == "pull" else None)
                 _check_result(action, data, kwargs.get("after", 0))
                 return data
         except (OSError, http.client.HTTPException, ValueError) as exc:
