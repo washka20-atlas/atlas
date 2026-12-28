@@ -33,6 +33,14 @@ Moving a shared copy to Trash pauses its local exchange. Restore it to resume. O
 
 If **Receiving shared copy** pauses, keep Atlas open on both Macs. **Project connection** shows how many packets have been saved once the first one arrives. After repeated network failures without progress, the guest opens a fresh connection and resumes from the last saved packet. Choose **Reconnect** to try sooner. You can close the window during transfer. An approved guest can resume without another invitation.
 
+### Choose a relay and resume a transfer
+
+In 0.4.5, enable the trial internet mode and open **Settings → Over the internet**. **Automatic** compares the four built-in iroh relays. Atlas checks HTTPS availability and sends ten ICMP echoes per relay. A partial response triggers a second sample. The score is the median round trip in milliseconds plus 10 ms for each percentage point of missed echoes. If ICMP gives no replies, the HTTPS response time is used instead. An improvement must reach both 10 ms and 15% to replace a working automatic choice. Atlas checks again after five minutes. Choose **Check now** to refresh.
+
+Select a region to override that choice on this Mac until you select **Automatic** again. The requested relay and the one confirmed by the helper may differ during a switch. Another member can have a different home relay, and a direct connection can bypass both. The loss measurement describes probe packets from this Mac, not the contents of the transfer.
+
+Update both Macs and any self-hosted relay to resume within a large journal entry. The connection window shows the entry number and saved data. When transfer resumes, the client validates the remaining bytes with the saved encrypted prefix before committing an entry. Up to eight partial entries are kept for 24 hours. An older relay starts that entry over. Repeated validation or installation errors pause after three attempts. Open **Diagnostics** and retry after correcting the cause.
+
 A certificate mismatch or revoked access cannot be resolved by reconnecting. Verify the destination with the owner before continuing. Update both Macs if you take turns hosting projects.
 
 ### Use a private network

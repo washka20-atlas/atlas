@@ -90,6 +90,7 @@ class Team:
         self.sync.close()
 
     def error(self,source,error):
+        self.store.debug.record('assistant',source,exc=error)
         latest=(source,type(error).__name__)
         if getattr(self,'last_error',None)!=latest:
             self.last_error=latest
@@ -99,6 +100,7 @@ class Team:
         info=room(db,board)
         if info and info['state'] in ('active','confirming','invited') and info['role']=='owner':
             raise ValueError('Перед удалением отзовите доступ участника или приглашение.')
+        self.sync.discard(board,db)
         for name in ('team_parts','team_rejected','team_outbox','team_seen','team_feed','team_reads','team_snapshots',
                      'team_auto','team_jobs','team_keys','team_rooms'):
             db.execute(f'DELETE FROM {name} WHERE board=?',(board,))
@@ -124,6 +126,8 @@ class Team:
         elif progress:=self.sync.transferring(board):
             result.update(connection='transferring',error='',progress=progress)
             issue=''
+        elif saved:=self.sync.saved(board,db):
+            result['saved']=saved
         result.update(issue=issue,can_reconnect=self.sync.can_reconnect(info,issue))
         if info['state']=='receiving':
             # Only committed pieces of this snapshot count, not the position in the relay journal.
@@ -576,6 +580,8 @@ class Team:
     def command(self,args):
         action=args.get('action')
         require(isinstance(action,str),'Нужна команда.')
+        if action.startswith('debug_'):return self.store.debug.command(args)
+        if action in ('relay_status','relay_scan','relay_select'):return self.sync.internet.gateways.command(args)
         if action=='setup_plan':return self.setup.plan(args)
         if action in team_settings.ACTIONS:return team_settings.handle(self,action,args)
         if action=='watch':return self.store.wait(args.get('rev'),args.get('board'),args.get('pointer',0))

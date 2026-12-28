@@ -163,6 +163,8 @@ class Recovery(unittest.TestCase):
             self.online(board)
         current=self.team.sync.internet.guests[self.url]
         self.assertIsNot(current,initial)
+        self.call('relay_select',choice='usw')
+        self.assertEqual((current.relay,initial.relay),('usw','usw'))
         self.assertGreaterEqual(sum(p==initial.port and offset==1 for p,offset in requests),2)
         self.assertIn((current.port,1),requests)
         # The owner may not have queued the snapshot when the guest first polls.
@@ -179,6 +181,97 @@ class Recovery(unittest.TestCase):
         self.assertFalse(current.alive() or initial.alive())
         self.assertFalse(self.status(board)['can_reconnect'])
         with self.assertRaises(ValueError):self.call('internet_reconnect',board=board)
+
+    def test_interrupted_record_survives_restart(self):
+        row=self.owner.api('items?id='+self.source)
+        html='<p>'+('a'*(4<<20))+'</p>'
+        row['value']['package']['files']['one.html']=html
+        self.owner.api('items?id='+self.source,dict(rev=row['rev'],value=row['value']))
+        original=http.client.HTTPResponse.read1
+        offsets=[]
+        def interrupt(response,n):
+            record=response.getheader('X-Atlas-Record')
+            if record and record.split()[2]=='1':
+                offset,remaining=int(record.split()[-2]),response.length
+                total=int(record.split()[5])
+                if total-offset==remaining:offsets.append(offset)
+                if total-remaining>=700_000 and len(offsets)==1:
+                    self.team.store.stopping.set()
+                    raise ssl.SSLEOFError()
+            return original(response,n)
+        with patch.object(http.client.HTTPResponse,'read1',interrupt):
+            board=self.invite()
+            interrupted=eventually(lambda:self.status(board),lambda s:s.get('saved'))
+            saved=interrupted['saved']
+            self.assertEqual((interrupted['cursor'],saved['seq'],saved['after']),(0,1,0))
+            self.assertGreaterEqual(saved['offset'],700_000)
+            self.assertEqual(saved['bytes'],saved['offset'])
+            guest=self.team.root
+            self.shutdown()
+            self.team=collaboration.Team(SimpleNamespace(root=guest,database=guest/'library.db'))
+            self.online(board)
+        self.assertEqual(offsets,[0,saved['offset']])
+        self.assertNotIn('saved',self.status(board))
+        with self.team.store.db(False) as db:
+            self.assertEqual(variants.record(db,'items',board)['package']['files']['one.html'],html)
+
+    def test_bad_record_does_not_skip_an_active_edit_or_clear_queue(self):
+        board=self.invite()
+        self.online(board)
+        eventually(lambda:self.status(board),lambda s:not s['queued'])
+        original=transport.Relay.call
+        failures=[]
+        def malformed(client,action,**args):
+            if action=='push':
+                failures.append(args['op'])
+                raise transport.RelayError('protocol')
+            return original(client,action,**args)
+        with patch.object(transport.Relay,'call',malformed):
+            self.call('message',board=board,text='После ручного повтора')
+            failed=eventually(lambda:self.status(board),lambda s:s['issue']=='paused')
+            self.assertTrue(failed['queued'] and failed['can_reconnect'])
+            self.assertEqual(len(set(failures)),1)
+        with self.team.store.db() as db:
+            info=collaboration.room(db,board)
+            part=transport.pack(self.team.store.vault.seed(db),info['peer'],info['project'],info['epoch'],
+                                dict(kind='message',text='x'*600_000))[0]
+            body=part['body']
+            part.update(seq=info['cursor']+1,epoch=info['epoch'],device=self.team.store.actor(db,board),
+                        body=('B' if body[0]=='A' else 'A')+body[1:])
+            with self.assertRaises(transport.RelayError):
+                self.team.sync.replay(db,info,part,record=True)
+            self.assertEqual(collaboration.room(db,board)['cursor'],info['cursor'])
+            self.assertFalse(db.execute('SELECT 1 FROM team_rejected WHERE board=?',(board,)).fetchone())
+        self.call('internet_reconnect',board=board)
+        self.delivered_once(board,'После ручного повтора')
+
+    def test_failed_install_waits_for_manual_retry(self):
+        sync=self.team.sync
+        with patch.object(sync,'install',side_effect=ValueError('Ошибка снимка')) as install:
+            board=self.invite()
+            failed=eventually(lambda:self.status(board),lambda s:s['issue']=='paused')
+            self.assertEqual(failed['connection'],'error')
+            self.assertTrue(failed['can_reconnect'])
+            self.assertEqual(failed['cursor'],0)
+            self.assertEqual(failed['state'],'receiving')
+            attempts=install.call_count
+            self.assertGreaterEqual(attempts,2)
+            self.team.store.notify()
+            time.sleep(1)
+            self.assertEqual(install.call_count,attempts)
+        self.assertTrue(self.call('internet_reconnect',board=board)['ok'])
+        self.online(board)
+
+    def test_access_revocation_interrupts_pause_without_repeating_install(self):
+        sync=self.team.sync
+        with patch('team_sync.PAUSED_STATUS_INTERVAL',.1),patch.object(sync,'install',side_effect=ValueError('Ошибка снимка')) as install:
+            board=self.invite()
+            eventually(lambda:self.status(board),lambda s:s['issue']=='paused')
+            before=install.call_count
+            self.owner.call('revoke',board=board)
+            eventually(lambda:self.status(board),lambda s:s['state']=='revoked')
+            self.assertEqual(install.call_count,before)
+            self.assertFalse(self.status(board)['can_reconnect'])
 
     def test_repeated_slow_push_on_active_board(self):
         board=self.invite()

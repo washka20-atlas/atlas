@@ -201,6 +201,74 @@ class TransportTests(unittest.TestCase):
             _response(reader, lambda *_: None)
         self.assertEqual(caught.exception.code, "interrupted")
 
+    def test_record_prefix_is_bound_to_the_same_encrypted_body(self):
+        import hashlib
+        from io import BytesIO
+        from pull_cache import Download, initialize, saved
+        from team_store import Store
+
+        with tempfile.TemporaryDirectory() as home:
+            store=Store(Path(home)/'test.db')
+            info=dict(board='local',project=self.project,epoch=3,cursor=7)
+            with store.db() as db:
+                initialize(db)
+                db.execute("""INSERT INTO team_rooms(board,project,epoch,cursor,state,owner,role,server)
+                    VALUES('local',?,3,7,'receiving',?,'editor','test')""",(self.project,self.owner))
+                download=Download(store,db,info)
+            packet,=pack(self.alice,self.member,self.project,3,dict(html='x'*600_000))
+            raw=packet['body'].encode()
+            key=f"1 3 8 {packet['op']} {self.owner} {len(raw)} {hashlib.sha256(raw).hexdigest()}"
+            def response(header,body,expected):
+                reply=BytesIO(body)
+                reply.length,reply.status=expected,200
+                reply.getheader=lambda field:header if field=='X-Atlas-Record' else None
+                return reply
+            offset=123456
+            with self.assertRaises(RelayError) as caught:
+                download.read(response(key+' 0 8',raw[:offset],len(raw)),None)
+            self.assertEqual(caught.exception.code,'interrupted')
+            download.checkpoint()
+            with store.db(False) as db:
+                self.assertEqual(saved('local',db)['offset'],offset)
+                download=Download(store,db,info)
+            self.assertEqual(download.request(),f'{key} {offset}')
+            header=download.request()+' 9'
+            rest=raw[offset:]
+            for bad in (header.replace('1 3 8','1 4 8'),header.replace('1 3 8','1 3 9'),
+                        header.replace(packet['op'],self.invite),header.replace(self.owner,self.member),
+                        key+' 1 9',key+f' {offset} 6',header+' 1'):
+                with self.assertRaises(RelayError) as caught:
+                    download.read(response(bad,rest,len(rest)),None)
+                self.assertEqual(caught.exception.code,'protocol')
+            with self.assertRaises(RelayError):
+                download.read(response(header,rest,len(rest)+1),None)
+            with self.assertRaises(RelayError):
+                download.read(response(header,rest[:-1]+(b'A' if rest[-1:]!=b'A' else b'B'),len(rest)),None)
+            with store.db(False) as db:download=Download(store,db,info)
+            reads=[]
+            result=download.read(response(header,rest,len(rest)),lambda n,total:reads.append((n,total)))
+            self.assertGreater(reads[0][0],offset)
+            self.assertEqual(reads[-1],(len(raw),len(raw)))
+            self.assertEqual(result['latest'],9)
+            self.assertEqual(result['events'][0]['body'],packet['body'])
+            with store.db(False) as db:download=Download(store,db,info)
+            page=json.dumps(result).encode()
+            relay=Relay("http://127.0.0.1:8417",self.token)
+            with patch.object(relay,'_connection') as connection:
+                connection.return_value.getresponse.return_value=response(None,page,len(page))
+                legacy=relay.call('pull',project=self.project,after=7,download=download)
+                self.assertEqual(legacy,result)
+                self.assertEqual(download.request(),'1')
+            with store.db(False) as db:self.assertIsNone(saved('local',db))
+            with self.assertRaises(RelayError):
+                download.read(response(key+' 0 8',raw[:offset],len(raw)),None)
+            download.checkpoint()
+            with store.db() as db:
+                db.execute('UPDATE team_downloads SET updated=0')
+                initialize(db)
+                self.assertIsNone(saved('local',db))
+                self.assertIsNone(db.execute('SELECT 1 FROM team_downloads').fetchone())
+
     def test_links_and_fingerprints(self):
         values = dict(url="https://relay.example", project=self.project, invite=self.invite,
                       owner=self.owner, role="editor", pin="")

@@ -65,6 +65,12 @@ Open **Properties** on a Mac. Pick an element in the preview or choose it in the
 
 ![Inspecting the Continue button, its frame hierarchy, computed styles and HTML](images/inspect.png)
 
+## Report a problem
+
+In **Settings → Diagnostics**, enable **Debug mode** on the affected Mac, reproduce the problem and expand the matching event. Atlas records technical fields locally, including timestamps, component names, error codes, frame locations and transfer positions. The journal keeps up to 400 events across restarts. Turning recording off stops new entries. Use **Clear log** to remove existing entries.
+
+**Copy report** or **Download report** creates a report to review and share privately. **Preview for GitHub** shows a shorter excerpt. Opening the draft sends that excerpt to GitHub. Review the text and add reproduction steps before you publish. The repository is public. Do not include invitations, account data or private board content. Reports do not include raw exception messages or OS crash dumps.
+
 ## Import a project
 
 Add a single HTML file, drop several onto an open canvas, or import a folder as a new project. A first file import on the starter canvas can replace the demonstration frames. Create a separate project to keep both.

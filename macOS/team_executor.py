@@ -414,6 +414,7 @@ def execute(jobs,job,stop):
         else:answer=providers.ask(model,secret,message,stop,step,**options)
         with jobs.store.db() as db:finish(jobs,db,job,q,answer,source,stop)
     except (ValueError,TypeError,KeyError,OSError,sqlite3.Error,IndexError) as error:
+        jobs.store.debug.record('assistant','job',exc=error)
         with jobs.store.db() as db:
             row=db.execute('SELECT state FROM team_jobs WHERE board=? AND id=?',(board,job['id'])).fetchone()
             if row and row[0] not in FINAL:

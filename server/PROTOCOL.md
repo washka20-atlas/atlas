@@ -67,6 +67,26 @@ Encode `body` as standard padded Base64 with no line breaks. The encoded string 
 
 A pull page contains up to 128 events or about 512 KiB of serialized events. The first event always fits by itself. Start at the authorized position, persist the last applied sequence number and request more pages while it is below `latest`. If a restored relay reports a lower position, keep local changes and reconcile the histories before resuming uploads.
 
+### Докачка зашифрованного пакета
+
+Клиент может добавить к обычному `POST /v1/pull` заголовок `X-Atlas-Record: 1`. Поля JSON остаются прежними. Если первая доступная запись имеет `seq = after + 1`, относится к текущей эпохе и её поле `body` длиннее 512 КиБ, служба возвращает HTTP 200 с типом `application/octet-stream`. Тело ответа содержит только байты строки Base64 без кавычек. Служба передаёт один заголовок со значениями через пробел.
+
+```text
+X-Atlas-Record: 1 <epoch> <seq> <op> <device> <total> <sha256> <offset> <latest>
+```
+
+`total` задаёт размер всей строки в байтах до 4 МиБ включительно. `sha256` содержит 64 строчные шестнадцатеричные цифры хеша той же строки. В первом ответе `offset` равен нулю. Значение `Content-Length` равно `total - offset`. При обрыве клиент повторяет запрос с прежним `after`, подставляет длину сохранённого префикса в `offset` и опускает `latest`.
+
+```text
+X-Atlas-Record: 1 <epoch> <seq> <op> <device> <total> <sha256> <offset>
+```
+
+Для каждого запроса служба заново проверяет доступ и границу `start`. Продолжение допустимо только при совпадении записи и `0 < offset < total`. При несовпадении служба возвращает 409, при неверном смещении 400. В ответе `latest` может вырасти. Клиент проверяет поля, длину, хеш и исходную подпись пакета до изменения курсора.
+
+Без заголовка в запросе служба возвращает обычную страницу JSON. Такой же ответ приходит от старой службы и для небольших пакетов. Клиент обрабатывает его целиком и удаляет сохранённый префикс.
+
+### WebSocket
+
 Open `GET /v1/stream?project=<id>` as a WebSocket with the same bearer header. Subscribe before pulling history, handle duplicates and respond to ping frames. The server sends text frames. Clients use HTTP for writes.
 
 | Frame | Meaning |

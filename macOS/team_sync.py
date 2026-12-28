@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 import direct
 from internet_link import Internet
 import projects
+import pull_cache
 import transport
 import team_settings
 import variants
@@ -23,6 +24,8 @@ LIVE = ('active','confirming','pending','inviting','invited','receiving')
 TRANSIENT = frozenset(('timeout','network','interrupted'))
 PROGRESS_DELAY = .35
 PROGRESS_INTERVAL = 1.0
+PAUSED_STATUS_INTERVAL = 12
+MAX_REPEAT_FAILURES = 3
 
 
 class Sync:
@@ -40,6 +43,10 @@ class Sync:
         self.outgoing={}
         self.clients={}
         self.announced=set()
+        with self.store.db() as db:pull_cache.initialize(db)
+
+    saved=staticmethod(pull_cache.saved)
+    discard=staticmethod(pull_cache.discard)
 
     @staticmethod
     def trashed(db,board):
@@ -131,6 +138,9 @@ class Sync:
 
     def can_reconnect(self,info,issue):
         url=info['server']
+        if issue=='paused':
+            return (info['state'] in ('receiving','active') and not self.store.stopping.is_set()
+                    and (not url.startswith('iroh://') or self.internet.enabled))
         return (issue in TRANSIENT and info['role']!='owner' and info['state'] in ('pending','receiving','active')
                 and url.startswith('iroh://') and url!=self.internet.url and self.internet.enabled
                 and not self.store.stopping.is_set()
@@ -322,6 +332,7 @@ class Sync:
             state='denied' if info['state']=='pending' else 'revoked'
             db.execute("UPDATE team_rooms SET state=?,invite=NULL,pending='' WHERE board=?",(state,board))
             db.execute('DELETE FROM team_parts WHERE board=?',(board,))
+            self.discard(board,db)
             save_local(db,'remote-models:'+board,[])
             self.team.jobs.stop_board(db,board,False)
         self.release_guest(info['server'])
@@ -346,6 +357,7 @@ class Sync:
             require(info['role']==r['role'],'Права проекта изменились.')
             if r['epoch']!=info['epoch'] or info['cursor']>r['latest']:
                 db.execute("UPDATE team_rooms SET state='revoked' WHERE board=?",(board,))
+                self.discard(board,db)
                 self.team.jobs.stop_board(db,board,False)
                 self.store.notify()
                 return False
@@ -392,14 +404,18 @@ class Sync:
                    (text(event['name'],80),event.get('notes') is True,board))
         self.announce(db,board)
 
-    def receive(self,db,info,packet):
+    def receive(self,db,info,packet,record=False):
         board=info['board']
         n=packet['seq']
         require(type(n) is int and n>0,'Неверный порядковый номер.')
         if n<=info['cursor']:return
         require(n==info['cursor']+1,'Пропущена операция. Нужна повторная синхронизация.')
+        if record or packet['device']==info['peer']:
+            try:part=transport.unpack(self.vault.seed(db),info['peer'],info['project'],info['epoch'],packet)
+            except ValueError as exc:
+                if record:raise transport.RelayError('protocol') from exc
+                raise
         if packet['device']==info['peer']:
-            part=transport.unpack(self.vault.seed(db),info['peer'],info['project'],info['epoch'],packet)
             op=packet['op']
             if db.execute('INSERT OR IGNORE INTO team_seen VALUES(?,?)',(board,op)).rowcount:
                 db.execute('INSERT INTO team_parts VALUES(?,?,?,?,?)',
@@ -408,7 +424,11 @@ class Sync:
                 received=db.execute('SELECT count(*) FROM team_parts WHERE board=? AND group_id=?',params).fetchone()[0]
                 if received==part['count']:
                     parts=db.execute('SELECT * FROM team_parts WHERE board=? AND group_id=?',params)
-                    obj=transport.combine([dict(index=i['idx'],group=i['group_id'],count=i['count'],data=i['data']) for i in parts])
+                    try:
+                        obj=transport.combine([dict(index=i['idx'],group=i['group_id'],count=i['count'],data=i['data']) for i in parts])
+                    except ValueError as exc:
+                        if record:raise transport.RelayError('protocol') from exc
+                        raise
                     if obj['kind']=='snapshot':self.install(db,info,obj)
                     else:
                         require(info['state']=='active' and info['peer_role']!='viewer','Нет прав на изменения.')
@@ -419,15 +439,19 @@ class Sync:
             require(packet['device']==self.store.actor(db,board),'Пакет от неизвестного отправителя.')
         db.execute('UPDATE team_rooms SET cursor=? WHERE board=?',(n,board))
 
-    def replay(self,db,info,packet):
+    def replay(self,db,info,packet,record=False):
         try:
             db.execute('SAVEPOINT receive_packet')
-            self.receive(db,info,packet)
-        except (ValueError,TypeError,KeyError,AttributeError,IndexError,sqlite3.IntegrityError):
+            self.receive(db,info,packet,record)
+        except (ValueError,TypeError,KeyError,AttributeError,IndexError,OverflowError,sqlite3.Error) as exc:
             db.execute('ROLLBACK TO receive_packet')
-            if info['state']!='active' or packet.get('seq')!=info['cursor']+1:
+            if (isinstance(exc,transport.RelayError) or info['state']!='active' or packet.get('seq')!=info['cursor']+1
+                    or isinstance(exc,sqlite3.Error) and not isinstance(exc,sqlite3.IntegrityError)):
+                exc.sync_after=info['cursor']
+                exc.sync_code='install' if info['state']=='receiving' else 'apply'
                 raise
             # Keep the original envelope for investigation. A bad edit must not block later messages.
+            self.store.debug.record('sync','pull','failed',exc=exc,seq=packet['seq'],after=info['cursor'],code='apply')
             db.execute('INSERT INTO team_rejected(board,seq,body) VALUES(?,?,?)',
                        (info['board'],packet['seq'],packed(packet)))
             db.execute('UPDATE team_rooms SET cursor=? WHERE board=?',(packet['seq'],info['board']))
@@ -438,6 +462,7 @@ class Sync:
 
     def transfer(self,board,client,action,**params):
         key=(board,action)
+        download=params.get('download')
         next_update=time.monotonic()+PROGRESS_DELAY
 
         def update(size,total):
@@ -445,8 +470,13 @@ class Sync:
             now=time.monotonic()
             if now<next_update or size==total:return
             next_update=now+PROGRESS_INTERVAL
+            details=dict(direction=action,bytes=size,total=total)
+            if download:
+                details.update(seq=download.after+1,after=download.after,offset=download.offset,latest=download.latest)
+            if key not in self.progress:
+                self.store.debug.record('sync',action,'progress',**details)
             with self.store.changed:
-                self.progress[key]=dict(direction=action,bytes=size,total=total)
+                self.progress[key]=details
                 self.store.notify()
 
         try:
@@ -468,9 +498,10 @@ class Sync:
                 packet=db.execute('SELECT op,data FROM team_outbox WHERE board=? ORDER BY seq LIMIT 1',(board,)).fetchone()
                 if packet and self.trashed(db,board):break
             if not packet or not info or info['state']!='active':break
-            self.transfer(board,client,'push',project=project,op=packet[0],epoch=info['epoch'],body=packet[1])
+            ack=self.transfer(board,client,'push',project=project,op=packet[0],epoch=info['epoch'],body=packet[1])
             with self.store.db() as db:
                 db.execute('DELETE FROM team_outbox WHERE board=? AND op=?',(board,packet[0]))
+            self.store.debug.record('sync','push','done',seq=ack['seq'],total=len(packet[1]))
             changed=True
         if changed:self.store.notify()
 
@@ -479,12 +510,28 @@ class Sync:
             with self.store.db(False) as db:
                 info=room(db,board)
                 if not info or info['state'] not in ('active','receiving') or self.trashed(db,board):return
-            response=self.transfer(board,client,'pull',project=project,after=info['cursor'])
-            if not response['events']:return
-            with self.store.db() as db:
-                if self.trashed(db,board):return
-                for packet in response['events']:self.replay(db,room(db,board),packet)
+                download=pull_cache.Download(self.store,db,info)
+            try:
+                response=self.transfer(board,client,'pull',project=project,after=info['cursor'],download=download)
+                if not response['events']:
+                    if response['latest']!=info['cursor']:raise transport.RelayError('protocol')
+                    return
+                with self.store.db() as db:
+                    current=room(db,board)
+                    if (not current or current['state'] not in ('active','receiving') or self.trashed(db,board)
+                            or (current['project'],current['epoch'])!=(project,info['epoch'])):return
+                    for packet in response['events']:
+                        self.replay(db,room(db,board),packet,bool(download.key))
+                    if download.key:self.discard(board,db)
+            except transport.RelayError as exc:
+                if exc.code in TRANSIENT:download.checkpoint()
+                exc.sync_after,exc.sync_offset,exc.sync_total=download.after,download.offset,download.total
+                if download.offset and exc.code in ('conflict','invalid_request','protocol','too_large'):
+                    download.reset()
+                raise
             self.store.notify()
+            self.store.debug.record('sync','pull','done',after=info['cursor'],seq=response['events'][-1]['seq'],
+                                    latest=response['latest'],offset=download.offset,total=download.total)
             if response['events'][-1]['seq']>=response['latest']:return
 
     def sending(self,board,client,current,seed,done,failures):
@@ -506,6 +553,7 @@ class Sync:
                         body=transport.pack_presence(seed,current['peer'],project,current['epoch'],cursor[1])
                         client.call('presence',project=project,epoch=current['epoch'],body=body)
         except (ValueError,TypeError,KeyError,AttributeError,sqlite3.Error,OSError,IndexError) as error:
+            error.sync_action='push'
             failures.append(error)
 
     def connected(self,board,client,project):
@@ -568,9 +616,43 @@ class Sync:
                 self.status[board]=value
                 self.store.notify()
 
+    def failed(self,board,info,exc,previous,attempt):
+        action=getattr(exc,'sync_action','pull')
+        issue=getattr(exc,'code','')
+        mode='offline' if issue else 'error'
+        message=str(exc) if isinstance(exc,ValueError) else 'Не удалось применить изменение. Копия сохранена.'
+        # A long-lived stream can fail many committed packets after its initial status.
+        after=getattr(exc,'sync_after',info['cursor'] if info else None)
+        code=issue or getattr(exc,'sync_code',None)
+        failure=(action,after,code,type(exc))
+        attempt=attempt+1 if previous==failure else 1
+        state='retry' if issue in TRANSIENT else 'failed'
+        if (info and info['state'] in ('receiving','active') and attempt>=MAX_REPEAT_FAILURES
+                and code in ('protocol','too_large','invalid_request','install','apply')):
+            mode='error'
+            state=issue='paused'
+            message=('Не удалось установить общую копию.' if code=='install'
+                     else 'Не удалось проверить пакет.' if code=='protocol' else message)
+        self.store.debug.record('sync',action,state,exc=exc,after=after,attempt=attempt,code=code,
+                                seq=after+1 if action=='pull' and after is not None else None,
+                                offset=getattr(exc,'sync_offset',None),total=getattr(exc,'sync_total',None))
+        self.set_status(board,mode,message,issue)
+        return failure,attempt
+
+    def check_paused(self,board,info):
+        # A corrupt record must never stop membership checks or trigger a new transfer.
+        try:
+            client=self.client(info['server'])
+            self.status_for(board,client,client.call('status',project=info['project']))
+        except (ValueError,OSError,sqlite3.Error) as exc:
+            self.store.debug.record('sync','status','failed',exc=exc,after=info['cursor'])
+            if isinstance(exc,transport.RelayError) and exc.status in (401,403):
+                self.deactivate(board)
+
     def worker(self,board):
         wait=.2
         failures=0
+        previous,attempt=None,0
         client=cursor=None
         while not self.store.stopping.is_set():
             info=None
@@ -597,6 +679,14 @@ class Sync:
                 with self.store.changed:
                     manual=board in self.retries
                     self.retries.discard(board)
+                    suspended=self.connection(board)[2]=='paused' and not manual
+                    if suspended:
+                        changed=self.store.changed.wait_for(lambda:self.store.stopping.is_set() or
+                            self.connection(board)[2]!='paused' or board in self.retries,PAUSED_STATUS_INTERVAL)
+                if suspended:
+                    if not changed:self.check_paused(board,info)
+                    continue
+                if manual:previous,attempt=None,0
                 # A successful status request alone does not mean that pull or the stream works.
                 if manual or cursor!=info['cursor']:
                     failures=0
@@ -615,15 +705,13 @@ class Sync:
                     if self.store.stopping.wait(.75):return
                     continue
                 self.connected(board,client,project)
-            except transport.RelayError as exc:
-                if exc.status in (401,403) and info and info['state']!='confirming':
+            except (ValueError,TypeError,KeyError,AttributeError,sqlite3.Error,OSError,IndexError,OverflowError) as exc:
+                if isinstance(exc,transport.RelayError) and exc.status in (401,403) and info and info['state']!='confirming':
+                    self.store.debug.record('sync',getattr(exc,'sync_action','pull'),'failed',exc=exc,after=info['cursor'])
                     self.deactivate(board)
                     return
-                failures=failures+1 if exc.code in TRANSIENT else 0
-                self.set_status(board,'offline',str(exc),exc.code)
-            except (ValueError,TypeError,KeyError,AttributeError,sqlite3.Error,OSError,IndexError) as exc:
-                failures=0
-                self.set_status(board,'error',str(exc) if isinstance(exc,ValueError) else 'Не удалось применить изменение. Копия сохранена.')
+                failures=failures+1 if getattr(exc,'code','') in TRANSIENT else 0
+                previous,attempt=self.failed(board,info,exc,previous,attempt)
             with self.store.changed:
                 self.store.changed.wait_for(lambda:self.store.stopping.is_set() or board in self.retries,wait)
             wait=min(10,wait*1.7)

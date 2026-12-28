@@ -272,7 +272,7 @@ window.atlasCollab=(()=>{
     if(info){
       label.hidden=false;
       const transfer=window.atlasConnect.transferLabel(info);
-      const title=transfer||(info.state==='revoked'?'Доступ отозван':info.error?'Нет связи':info.state!=='active'?'Подключение':
+      const title=transfer||(info.state==='revoked'?'Доступ отозван':info.issue==='paused'?'Передача приостановлена':info.error?'Нет связи':info.state!=='active'?'Подключение':
         info.queued?'В очереди: '+info.queued:info.connection==='online'?'Служба на связи':'Соединяемся…');
       label.classList.toggle('at-transfer',!!transfer);
       setText(label,title);

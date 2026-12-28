@@ -173,3 +173,59 @@ func TestPullPageTarget(t *testing.T) {
 		}
 	}
 }
+
+func TestResumeEncryptedBody(t *testing.T) {
+	t.Parallel()
+	f := startFixture(t, privateDir(t))
+	f.register(t)
+	body := strings.Repeat("ABCD", maxEvent/4)
+	f.post(t, admin, "push", object{"project": board, "op": firstOp, "epoch": 1, "body": body}, 200)
+	f.invite(t, "viewer")
+	f.post(t, admin, "accept", object{"project": board, "device": guestKey}, 200)
+	f.post(t, admin, "push", object{"project": board, "op": secondOp, "epoch": 1, "body": body}, 200)
+	pull := func(after int, record string, want int) (string, string) {
+		t.Helper()
+		data := fmt.Sprintf(`{"project":"%s","after":%d}`, board, after)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, f.cfg.url+"/v1/pull", strings.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+guest)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Atlas-Record", record)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		raw, err := io.ReadAll(res.Body)
+		if err != nil || res.StatusCode != want {
+			t.Fatalf("HTTP %d, want %d, error %v", res.StatusCode, want, err)
+		}
+		return res.Header.Get("X-Atlas-Record"), string(raw)
+	}
+	identity := fmt.Sprintf("1 1 2 %s %s %d %s ", secondOp, ownerKey, len(body), digest(body))
+	header, raw := pull(1, "1", 200)
+	if header != identity+"0 2" || raw != body {
+		t.Fatal("expected a single encrypted body")
+	}
+	f.post(t, admin, "push", object{"project": board, "op": strings.Repeat("7", idChars), "epoch": 1, "body": payload}, 200)
+	header, raw = pull(1, identity+"12345", 200)
+	if header != identity+"12345 3" || raw != body[12345:] {
+		t.Fatal("latest changed the resumed bytes")
+	}
+	for _, invalid := range []string{"0", "-1", "1.5", "4194304", "999999999999999999999999"} {
+		pull(1, identity+invalid, 400)
+	}
+	for _, stale := range []string{
+		strings.Replace(identity, "1 1 2", "1 2 2", 1),
+		strings.Replace(identity, "1 1 2", "1 1 1", 1),
+		strings.Replace(identity, secondOp, firstOp, 1),
+	} {
+		pull(1, stale+"1", 409)
+	}
+	pull(0, identity+"1", 409)
+	pull(2, identity+"1", 409)
+	f.post(t, admin, "revoke", object{"project": board, "device": guestKey}, 200)
+	pull(1, identity+"1", 403)
+}

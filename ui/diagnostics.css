@@ -1,0 +1,55 @@
+.atlas-preferences :is(.ap-relays,.ap-journal) .ap-list-heading {flex-wrap:wrap;gap:8px 14px}
+.atlas-preferences :is(.ap-relays,.ap-journal) .ap-list-heading h3 {margin-right:auto}
+.atlas-preferences .ap-relays {font-variant-numeric:tabular-nums}
+.atlas-preferences .ap-relays .ap-list-heading {padding-top:0}
+.atlas-preferences .ap-relays button {color:var(--accent)}
+.atlas-preferences .ap-relays button[aria-disabled=true] {opacity:.65;cursor:default}
+.atlas-preferences .ap-relay-auto {padding:12px 0}
+.atlas-preferences .ap-relay-auto small {display:block;margin-left:26px;max-width:72ch}
+.atlas-preferences .ap-relays label {display:flex;align-items:center;gap:9px;min-height:36px;font-weight:550;cursor:pointer}
+.atlas-preferences .ap-relays label:has(:checked) {color:var(--accent)}
+.atlas-preferences .ap-relays table {width:100%;border-collapse:collapse;font-size:14px;line-height:19px}
+.atlas-preferences .ap-relays :is(th,td) {padding:4px 0;text-align:right;border-bottom:1px solid var(--line)}
+.atlas-preferences .ap-relays th:first-child {text-align:left}
+.atlas-preferences .ap-relays th:not(:first-child) {width:19%}
+.atlas-preferences .ap-relays thead th {color:var(--muted);font-size:13px;font-weight:500;vertical-align:bottom;padding-bottom:8px}
+.atlas-preferences .ap-relays tbody tr:has(:checked) {background:var(--tint)}
+.atlas-preferences .ap-relays tbody tr:hover {background:var(--hover)}
+.atlas-preferences .ap-relays :is(th,td):last-child {padding-right:8px}
+.atlas-preferences .ap-relay-status {display:flex;flex-wrap:wrap;gap:2px 24px;margin:2px 0 12px;font-size:14px}
+.atlas-preferences .ap-relays>small {display:block;margin-top:8px}
+.atlas-preferences .ap-event {border-bottom:1px solid var(--line)}
+.atlas-preferences .ap-event summary {
+  display:grid;grid-template-columns:176px 75px minmax(0,1fr) 12px;gap:12px;align-items:baseline;
+  padding:13px 4px;color:var(--ink);font-weight:450;list-style:none;
+}
+.atlas-preferences .ap-event summary::-webkit-details-marker {display:none}
+.atlas-preferences .ap-event summary::after {
+  content:'';border:solid var(--muted);border-width:0 1.5px 1.5px 0;
+  width:7px;height:7px;transform:rotate(-45deg);align-self:center;
+}
+.atlas-preferences .ap-event[open] summary::after {transform:rotate(45deg)}
+.atlas-preferences .ap-event summary:hover {background:var(--hover)}
+.atlas-preferences .ap-event time {color:var(--muted);font-variant-numeric:tabular-nums;font-size:13px}
+.atlas-preferences .ap-event-state {color:var(--muted);font-size:13px;font-weight:600}
+.atlas-preferences .ap-problem .ap-event-state {color:var(--ap-danger)}
+.atlas-preferences .ap-event-copy small {display:block;margin-top:3px}
+.atlas-preferences .ap-event .ap-code {margin-top:0}
+.atlas-preferences .ap-issue h3 {margin-bottom:14px}
+.atlas-preferences .ap-issue p {margin-top:5px}
+.atlas-preferences .ap-issue h3:focus-visible {outline:2px solid var(--focus);outline-offset:2px}
+@media (max-width:560px),(min-width:781px) and (max-width:900px){
+  .atlas-preferences :is(.ap-journal,.ap-relays) .ap-list-heading h3 {flex-basis:100%}
+  .atlas-preferences .ap-relays .ap-list-heading small {margin-right:auto}
+  .atlas-preferences .ap-journal .ap-list-heading select {flex:1}
+  .atlas-preferences .ap-relays th:not(:first-child) {width:20%}
+  .atlas-preferences .ap-relays :is(th,td):last-child {padding-right:0}
+  .atlas-preferences .ap-event summary {grid-template-columns:auto minmax(0,1fr) 12px;gap:3px 12px}
+  .atlas-preferences .ap-event-copy {grid-column:1/3}
+  .atlas-preferences .ap-event summary::after {grid-column:3;grid-row:1/3}
+}
+@media (max-width:380px) {
+  .atlas-preferences .ap-relays table {font-size:13px}
+  .atlas-preferences .ap-relays th:not(:first-child) {width:21%}
+  .atlas-preferences .ap-journal .ap-list-heading select {flex-basis:100%}
+}

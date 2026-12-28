@@ -89,6 +89,16 @@ async function transfer(guest,board,show){
   assert.equal(await progress.getAttribute('max'),'524288');
   assert.ok(await retry.isHidden());
   await shot(guest,'progress');
+  const part={direction:'pull',seq:5,after:4,latest:17,offset:1048576,bytes:1310720,total:4194304};
+  await show({...copy,connection:'transferring',progress:part});
+  await panel.getByText('Получаем изменение 5 / 17 · 1280 / 4096 КиБ',{exact:true}).waitFor();
+  await panel.getByText('Сохранено для докачки · 1024 КиБ',{exact:true}).waitFor();
+  await shot(guest,'resume');
+  await show({...copy,connection:'error',issue:'paused',can_reconnect:true,error:'Не удалось проверить пакет.'});
+  await button(panel,'Повторить').waitFor();
+  await button(panel,'Диагностика').waitFor();
+  await panel.getByText(/Повтор остановлен/).waitFor();
+  await shot(guest,'paused');
   await show({...copy,transfer:{received:2,total:9}});
   await panel.getByText('2 из 9',{exact:true}).waitFor();
   assert.equal(await progress.getAttribute('value'),'2');

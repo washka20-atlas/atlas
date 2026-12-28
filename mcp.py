@@ -124,6 +124,13 @@ def tool(name,args):
             if k in args:entry[k]=args[k]
         bridge.atomic(path,html);bridge.dump(ROOT/'screens.json',m)
         return {'id':sid,'file':rel,'sha256':sha(html)}
+def report_failure(name,exc):
+    import os
+    from macOS.atlas_debug import DebugLog
+    state=Path(os.environ.get('ATLAS_STATE_DIR',Path.home()/'Library/Application Support/AtlasCanvas'))
+    DebugLog(state).record('mcp',name,exc=exc)
+
+
 def respond(msg):
     method=msg.get('method');rid=msg.get('id')
     if rid is None:return
@@ -138,6 +145,8 @@ def respond(msg):
             p=msg['params'];value=tool(p['name'],p.get('arguments',{}))
             result={'content':[{'type':'text','text':json.dumps(value,ensure_ascii=False)}]}
         except (ValueError,OSError,KeyError,TypeError) as err:
+            params=msg.get('params')
+            report_failure(params.get('name') if isinstance(params,dict) else 'tool',err)
             result={'isError':True,'content':[{'type':'text','text':str(err)}]}
     else:return {'jsonrpc':'2.0','id':rid,'error':{'code':-32601,'message':'Method not found'}}
     return {'jsonrpc':'2.0','id':rid,'result':result}
@@ -146,5 +155,6 @@ if __name__=='__main__':
         try:
             response=respond(json.loads(line))
             if response:print(json.dumps(response,ensure_ascii=False),flush=True)
-        except (ValueError,TypeError,AttributeError):
+        except (ValueError,TypeError,AttributeError) as exc:
+            report_failure('request',exc)
             print(json.dumps({'jsonrpc':'2.0','id':None,'error':{'code':-32700,'message':'Invalid JSON-RPC request'}}),flush=True)

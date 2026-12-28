@@ -116,13 +116,67 @@ async fn parallel_streams_and_half_close() {
 }
 
 #[tokio::test]
+async fn relay_commands_keep_the_live_stream_and_listener() {
+    timeout(WAIT, async {
+        let local = TcpListener::bind((LOCAL, 0)).await.unwrap();
+        let (mut host, info) = start(json!({
+            "mode":"host", "secret":"ac".repeat(32), "port":local.local_addr().unwrap().port(),
+            "test":true, "relay":"eu"
+        }))
+        .await;
+        let (mut guest, ready) = start(json!({
+            "mode":"guest", "peer":info["id"], "test":true, "test_port":info["port"], "relay":"usw"
+        }))
+        .await;
+        let port = ready["port"].as_u64().unwrap() as u16;
+        let mut client = TcpStream::connect((LOCAL, port)).await.unwrap();
+        client.write_all(b"one").await.unwrap();
+        let (mut upstream, _) = local.accept().await.unwrap();
+        let mut data = [0; 3];
+        upstream.read_exact(&mut data).await.unwrap();
+        assert_eq!(&data, b"one");
+
+        for child in [&mut host, &mut guest] {
+            let input = child.stdin.as_mut().unwrap();
+            input.write_all(&[b' '; 4096]).await.unwrap();
+            input
+                .write_all(b"{}\n{\"relay\":\"other\"}\n")
+                .await
+                .unwrap();
+            for name in ["use", "ap", "eu", "auto"] {
+                let command = json!({"relay": name});
+                input
+                    .write_all(format!("{command}\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+        }
+        upstream.write_all(b"two").await.unwrap();
+        client.read_exact(&mut data).await.unwrap();
+        assert_eq!(&data, b"two");
+        let mut second = TcpStream::connect((LOCAL, port)).await.unwrap();
+        second.write_all(b"new").await.unwrap();
+        let (mut next, _) = local.accept().await.unwrap();
+        next.read_exact(&mut data).await.unwrap();
+        assert_eq!(&data, b"new");
+        stop(guest).await;
+        stop(host).await;
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn invalid_settings_do_not_leak_secrets_or_open_a_listener() {
     let secret = "fb".repeat(32);
     for config in [
         json!({"mode":"host","secret":secret,"port":0,"test":true}),
         json!({"mode":"host","secret":secret.to_uppercase(),"port":1234,"test":true}),
         json!({"mode":"host","secret":secret,"port":1234,"target":"example.invalid","test":true}),
+        json!({"mode":"host","secret":secret,"port":1234,"relay":"https://example.invalid","test":true}),
+        json!({"mode":"host","secret":secret,"port":1234,"relay":{"eu":null},"test":true}),
         json!({"mode":"guest","peer":"short","test":true,"test_port":1234}),
+        json!({"mode":"guest","peer":iroh::SecretKey::generate().public().to_string(),"test":true,"test_port":1234,"relay":null}),
         json!({"mode":"guest","peer":iroh::SecretKey::generate().public().to_string(),"test":true}),
     ] {
         let mut child = spawn(&config).await;

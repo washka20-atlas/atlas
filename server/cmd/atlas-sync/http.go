@@ -108,6 +108,11 @@ func respond(w http.ResponseWriter, data any, err error) {
 		}
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if record, ok := data.(recordTail); ok {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set(recordField, record.header)
+		data = record.body
+	}
 	if page, ok := data.(pullPage); ok {
 		err = page.write(w)
 	} else {
@@ -225,6 +230,13 @@ func (s *relay) post(w http.ResponseWriter, r *http.Request, in request) {
 	if err := in.read(body); err != nil {
 		respond(w, nil, err)
 		return
+	}
+	if values := r.Header.Values(recordField); in.action == "pull" && len(values) != 0 {
+		if len(values) != 1 || values[0] == "" || len(values[0]) > maxControl {
+			respond(w, nil, invalid)
+			return
+		}
+		in.record = values[0]
 	}
 	value, err := s.execute(in)
 	respond(w, value, err)

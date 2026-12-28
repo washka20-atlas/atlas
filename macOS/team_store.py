@@ -16,6 +16,7 @@ from urllib.parse import quote
 from nacl.exceptions import CryptoError
 from nacl.secret import SecretBox
 
+from atlas_debug import DebugLog
 import projects
 import reviews
 import transport
@@ -301,6 +302,7 @@ class Vault:
 class Store:
     def __init__(self, path):
         self.path=path
+        self.debug=DebugLog(path.parent)
         self.vault=Vault(path.parent)
         self.changed=threading.Condition()
         self.serial=1

@@ -2,7 +2,7 @@
 
 window.atlasPreferences = (() => {
   const tabs = {
-    profile: 'Мой профиль', appearance: 'Вид и управление',
+    profile: 'Мой профиль', appearance: 'Вид и управление', diagnostics: 'Диагностика',
     ...(typeof window.webkit?.messageHandlers?.atlasUpdates?.postMessage==='function'?{updates:'Обновления'}:{}),
     helpers: 'Мои помощники', model: 'Добавление модели',
     access: 'Права на этом Mac', limits: 'Контекст и лимиты', notifications: 'Уведомления и данные',
@@ -10,7 +10,7 @@ window.atlasPreferences = (() => {
     decisions: 'Правила решений', auto: 'Автоучастие в ветке', repository: 'Репозиторий и инструменты'
   };
   const sections = [
-    ['Этот Mac',['profile','appearance','notifications','updates']],
+    ['Этот Mac',['profile','appearance','notifications','updates','diagnostics']],
     ['Помощники',['helpers','access','limits']],
     ['Связь',['internet','servers','direct']],
     ['Проект',['devices','decisions','auto','repository']]
@@ -22,7 +22,8 @@ window.atlasPreferences = (() => {
     helpers:'Добавить помощника, модель, подключение, ключ API, Codex, Claude, Ollama',
     access:'Права помощника, доступ, ответы, файлы, внешняя модель, варианты, правки',
     limits:'Вложения, экраны, срок ожидания, запуски',
-    internet:'iroh', servers:'Свой сервер, Linux, Docker, код владельца',
+    diagnostics:'Режим отладки, отладка, журнал, логи, ошибки, отчёт, GitHub',
+    internet:'iroh, шлюзы, пинг, потери пакетов, HTTPS', servers:'Свой сервер, Linux, Docker, код владельца',
     direct:'Частная сеть, порт', devices:'Пригласить коллегу, отозвать доступ',
     decisions:'Утверждение, согласование, разработка', auto:'Автоответы в обсуждении, диалоги',
     repository:'Папка проекта, исходники, MCP, CLI'
@@ -117,7 +118,7 @@ window.atlasPreferences = (() => {
     status.classList.toggle('ap-error',error);
     status.textContent=message;
   };
-  const api=(action,fields={})=>window.atlasHost.api('team',{action,board,...fields});
+  const api=(action,fields={},signal)=>window.atlasHost.api('team',{action,board,...fields},signal);
   const settings=()=>api('settings',context.thread ? {thread:context.thread} : {});
   const project=()=>data.projects?.find(p=>p.board===board);
   const boardName=()=>project()?window.atlasScope.label(project()):t('Текущий проект');
@@ -350,6 +351,10 @@ window.atlasPreferences = (() => {
     if(board&&!project())form.append(note('Проект недоступен. Выберите другой проект.'));
     return !!project();
   }
+  function diagnosticView(name){
+    window.atlasDiagnosticViews[name]({form,actions,node,group,title,note,button,choice,toggle,row,
+      question,execute,api,show,signal:pageEvents.signal,focus:control=>{focusTarget=control;}});
+  }
   function render(){
     pageEvents.abort();pageEvents=new AbortController();
     search.value='';filterSections();
@@ -359,7 +364,7 @@ window.atlasPreferences = (() => {
     railButtons.get(activeTab())?.scrollIntoView({block:'nearest'});
     heading.textContent=tab==='model'&&editing?'Настроить помощника':tabs[tab];
     form.replaceChildren();actions.replaceChildren();form.onsubmit=null;form.scrollTop=0;show();dirty=false;
-    if(!data){actions.append(primary('Повторить',()=>load()));return;}
+    if(!data&&tab!=='diagnostics'){actions.append(primary('Повторить',()=>load()));return;}
     if(projectTabs.has(tab)&&!selectProject()){
       if(tab==='auto'&&!board&&data.projects?.length)auto();
       return;
@@ -370,7 +375,8 @@ window.atlasPreferences = (() => {
       actions.append(button('Приглашение и устройства',()=>navigate('devices')));return;
     }
     const updates=()=>window.atlasUpdates.preferences(form,actions,pageEvents.signal);
-    const screens={profile,appearance,updates,helpers,model:modelForm,access:policy,limits:policy,notifications,internet,servers,direct,devices,decisions,auto,repository};
+    const screens={profile,appearance,updates,diagnostics:()=>diagnosticView('journal'),
+      helpers,model:modelForm,access:policy,limits:policy,notifications,internet,servers,direct,devices,decisions,auto,repository};
     screens[tab]();
   }
   function open(section='profile',id='',details={}){
@@ -859,8 +865,9 @@ window.atlasPreferences = (() => {
     }
     const guests=data.servers.filter(s=>s.internet&&!s.owner);
     const start=host=>save('internet_start',{consent:true,host},'Пробная связь через интернет разрешена');
-    form.append(internetNotice(),title('На этом Mac'),
-      row('Пробная связь',node('span','',state.enabled?'Разрешена':'Выключена')));
+    if(state.enabled)diagnosticView('relays');
+    else form.append(internetNotice());
+    form.append(title('На этом Mac'),row('Пробная связь',node('span','',state.enabled?'Разрешена':'Выключена')));
     if(state.url)form.append(row('Свой канал',literal(node('span','',ownerId(state.url))),state.running?'Канал запущен':'Канал остановлен'));
     if(guests.length){
       form.append(title('Каналы по приглашению'));
@@ -882,6 +889,7 @@ window.atlasPreferences = (() => {
     }else if(!guests.length||state.enabled||state.hosting){
       actions.append(primary(state.hosting?'Разрешить и запустить свой канал':'Разрешить связь через iroh',()=>start(true)));
     }
+    if(state.enabled)form.append(internetNotice());
     form.append(title('Другие способы подключения'),
       row('Для постоянной работы',button('Свой сервер',()=>navigate('servers'))),
       row('В частной сети',button('Напрямую между Mac',()=>navigate('direct'))));

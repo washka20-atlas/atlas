@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -18,6 +20,8 @@ const (
 	pageBytes   = 512 << 10
 	streamBytes = 24 << 10
 	seqSize     = 8
+	recordV1    = "1"
+	recordField = "X-Atlas-Record"
 )
 
 type reservation struct {
@@ -129,6 +133,45 @@ func (c *operation) push(maxBytes int64) error {
 
 type pullPage []byte
 
+type recordTail struct {
+	header string
+	body   pullPage
+}
+
+func (c *operation) pullRecord(raw []byte, latest uint64) error {
+	var event notification
+	if err := json.Unmarshal(raw, &event); err != nil {
+		return fmt.Errorf("read encrypted record: %w", err)
+	}
+	if event.Seq != c.after+1 || len(event.Body) > maxEvent {
+		return conflict
+	}
+	if event.Epoch != c.state.Epoch || len(event.Body) <= pageBytes {
+		if c.record != recordV1 {
+			return conflict
+		}
+		c.result = pullPage(fmt.Appendf(nil, "{\"events\":[%s],\"latest\":%d}\n", raw, latest))
+		return nil
+	}
+	// latest can advance between retries. Only the stored record identifies the prefix.
+	key := fmt.Sprintf("%s %d %d %s %s %d %s ", recordV1, event.Epoch, event.Seq, event.Op,
+		event.Device, len(event.Body), digest(event.Body))
+	offset := 0
+	if c.record != recordV1 {
+		rawOffset, ok := strings.CutPrefix(c.record, key)
+		if !ok {
+			return conflict
+		}
+		value, err := strconv.ParseUint(rawOffset, 10, 32)
+		if err != nil || value == 0 || value >= uint64(len(event.Body)) {
+			return invalid
+		}
+		offset = int(value)
+	}
+	c.result = recordTail{fmt.Sprintf("%s%d %d", key, offset, latest), pullPage(event.Body[offset:])}
+	return nil
+}
+
 func (c *operation) pull() error {
 	events := c.bucket.Bucket(eventsBucket)
 	latest := events.Sequence()
@@ -136,6 +179,10 @@ func (c *operation) pull() error {
 	after := c.after
 	if c.permission != ownerRole {
 		after = max(after, c.state.Start)
+	}
+	resuming := c.record != "" && c.record != recordV1
+	if resuming && (after != c.after || after >= latest) {
+		return conflict
 	}
 	if after < latest {
 		cursor := events.Cursor()
@@ -147,6 +194,12 @@ func (c *operation) pull() error {
 			}
 			if len(k) != seqSize || binary.BigEndian.Uint64(k) != after+1 || !json.Valid(v) {
 				return errors.New("corrupt journal sequence")
+			}
+			if count == 0 && c.record != "" && after == c.after && len(v) > pageBytes {
+				return c.pullRecord(v, latest)
+			}
+			if resuming {
+				return conflict
 			}
 			if count > 0 {
 				parts = append(parts, []byte(","))

@@ -1,4 +1,47 @@
 'use strict';
+window.atlasDiagnostics=(()=>{
+  let last='',lastAt=0;
+  function capture(area,operation,error,code){
+    const stack=String(error?.stack||'').slice(0,6000);
+    const trace=[];
+    for(const frame of stack.split('\n')){
+      const match=frame.match(/\/([a-z-]+\.(?:js|html))(?:[?#].*)?:(\d{1,6}):(\d{1,6})\)?$/);
+      if(match)trace.push(match.slice(1).join(':'));
+      if(trace.length===10)break;
+    }
+    const kind=code||(['TypeError','RangeError','SyntaxError','ReferenceError','QuotaExceededError'].includes(error?.name)?error.name:'exception');
+    const key=[area,operation,kind,trace[0]].join('.');
+    if(key===last&&performance.now()-lastAt<1500)return;
+    last=key;lastAt=performance.now();
+    const body=JSON.stringify({action:'debug_event',area,operation,code:kind,trace});
+    // A diagnostic failure must not recursively trigger another host request.
+    void fetch('/api/team',{method:'POST',headers:{'X-Atlas-Client':'1','Content-Type':'application/json'},body}).catch(()=>{});
+  }
+  addEventListener('error',e=>{
+    if(e.error)capture('ui','error',e.error);
+    else if(e.target instanceof HTMLScriptElement||e.target instanceof HTMLLinkElement)capture('ui','load',null,'unavailable');
+  },true);
+  addEventListener('unhandledrejection',e=>{
+    if(e.reason?.name!=='AbortError')capture('ui','unhandledrejection',e.reason);
+  });
+  let prior='';
+  addEventListener('atlas-update',e=>{
+    const code=e.detail?.error||(e.detail?.betaError?'network':'');
+    if(code&&code!==prior)capture('updates',e.detail?.installing?'install':'check',null,
+      ['network','offline','readOnly','invalid','unavailable','cancelled'].includes(code)?code:'exception');
+    prior=code;
+  });
+  function openIssue(body){
+    if(typeof body!=='string'||body.length>1500||!body.startsWith('## Steps to reproduce\n')||
+       navigator.userActivation?.isActive===false)throw Error('Не удалось открыть GitHub.');
+    const native=window.webkit?.messageHandlers?.atlasIssue;
+    if(native){native.postMessage(body);return;}
+    const link=document.createElement('a'),url=new URL('https://github.com/washka20/atlas/issues/new');
+    url.searchParams.set('body',body);link.href=url.href;
+    link.rel='noopener noreferrer';link.target='_blank';link.click();
+  }
+  return {capture,openIssue};
+})();
 window.atlasHost=(()=>{
   const revisions=new Map(), layouts=new Map(), layoutReads=new Map(), query=new URLSearchParams(location.search);
   const workspace=location.pathname==='/index.html'&&query.has('workspace');
@@ -6,7 +49,13 @@ window.atlasHost=(()=>{
   async function api(path,body,signal){
     const options={cache:'no-store',signal,headers:{'X-Atlas-Client':'1'}};
     if(body!==undefined){options.method='POST';options.headers['Content-Type']='application/json';options.body=JSON.stringify(body);}
-    const res=await fetch('/api/'+path,options), result=await res.json();
+    let res,result;
+    try{res=await fetch('/api/'+path,options);result=await res.json();}
+    catch(error){
+      if(error.name!=='AbortError'&&!body?.action?.startsWith('debug_'))
+        window.atlasDiagnostics.capture('network','bridge',error,res?'protocol':'network');
+      throw error;
+    }
     if(res.status===404 && path==='recent')return {};
     if(res.status===404 && path==='project')throw Error('Для работы с версиями и полным проектом заново запустите обновлённый Атлас.');
     if(!res.ok)throw Error(result.error||'Локальный Атлас недоступен.');return result;

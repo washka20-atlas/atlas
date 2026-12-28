@@ -342,7 +342,8 @@ class Backups:
                     if not 0 < delay <= period:
                         self.run('auto')
                         delay = period
-            except sqlite3.Error:
+            except sqlite3.Error as exc:
+                self.store.debug.record('storage','backup',exc=exc)
                 delay = DEFAULTS['interval']*60
             if not self.closing.is_set():
                 self.wake.wait(delay)
@@ -375,6 +376,7 @@ class Backups:
                             made += int(created)
                             updated[board] = [rev, identifier]
             except (OSError, ValueError, TypeError, KeyError, sqlite3.Error, RecursionError) as exc:
+                self.store.debug.record('storage','backup',exc=exc)
                 if error != QUOTA:
                     error = str(exc) if str(exc) in (SENSITIVE, TOO_LARGE, QUOTA) else ERROR
             finally:

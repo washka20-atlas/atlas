@@ -64,7 +64,21 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError,ConnectionResetError):
             # A project switch can close the socket while an error response is in flight.
             self.close_connection=True
+    def failure(self,path,obj,status,reason,exc):
+        command=path.removeprefix('/api/').split('/')[0]
+        area={'tools':'mcp','team':'api','project':'canvas','review':'canvas','variant':'canvas',
+              'items':'storage','layouts':'storage','backups':'storage','workspace':'storage','drafts':'storage'}.get(command,'api')
+        if command=='team' and isinstance(obj,dict):
+            command=obj.get('action')
+            if isinstance(command,str) and command.startswith(('model_','claude_','ask','job','auto')):
+                area='assistant'
+            if isinstance(command,str) and command.startswith(('relay_','internet_','direct_','join','pair','share')):
+                area='network'
+        self.server.team.store.debug.record(area,command,exc=exc.__cause__ or exc,status=status)
+        self.reply(status,encoded({'error':reason}))
+
     def handle_request(self):
+        path,obj='',None
         try:
             expected=f'127.0.0.1:{self.server.server_port}'
             if self.headers.get('Host')!=expected:raise Problem(403,'Недопустимый адрес.')
@@ -96,10 +110,13 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 body,mime=self.asset(path,q);self.reply(200,body,mime)
             else:raise Problem(405,'Метод не поддерживается.')
-        except Problem as ex:self.reply(ex.status,encoded({'error':ex.reason}))
-        except (ValueError,TypeError,KeyError):self.reply(400,encoded({'error':'Некорректный запрос.'}))
+        except Problem as ex:self.failure(path,obj,ex.status,ex.reason,ex)
+        except (ValueError,TypeError,KeyError) as ex:self.failure(path,obj,400,'Некорректный запрос.',ex)
         except (BrokenPipeError,ConnectionResetError):pass
-        except (OSError,sqlite3.Error):self.reply(500,encoded({'error':'Не удалось прочитать или сохранить локальные данные.'}))
+        except (OSError,sqlite3.Error) as ex:
+            self.failure(path,obj,500,'Не удалось прочитать или сохранить локальные данные.',ex)
+        except Exception as ex:
+            self.failure(path,obj,500,'Внутренняя ошибка Атласа.',ex)
     do_GET=do_POST=do_HEAD=handle_request
 
     def asset(self,path,q):
@@ -140,8 +157,8 @@ class Handler(BaseHTTPRequestHandler):
                     extra.append(f'<script data-atlas-desktop>document.documentElement.dataset.atlasReduce="{profile["reduce"]}"</script>')
             if language in ('system','ru','en'):
                 extra.append(f'<script data-atlas-desktop>window.atlasLanguage.set("{language}")</script>')
-            styles=('team.css','preferences.css','connect.css','workspace.css','tasks.css')
-            scripts=('navigation.js','model-picker.js','preferences.js','connect.js','team.js','tasks.js')
+            styles=('team.css','preferences.css','diagnostics.css','connect.css','workspace.css','tasks.css')
+            scripts=('navigation.js','model-picker.js','diagnostics.js','preferences.js','connect.js','team.js','tasks.js')
             if 'library' in parse_qs(urlsplit(self.path).query,keep_blank_values=True):
                 styles+=('setup.css',)
                 scripts=('setup-art.js','setup-lesson.js','setup.js',*scripts,'library-feed.js')
@@ -503,6 +520,13 @@ def main():
     db.close()
     import collaboration
     server.team=collaboration.Team(server)
+    journal=server.team.store.debug
+    journal.record('app','start','info')
+    previous_hook=threading.excepthook
+    def thread_failure(args):
+        journal.record('app','error',exc=args.exc_value)
+        previous_hook(args)
+    threading.excepthook=thread_failure
     server.backups=backups.Backups(server.team.store,root)
     origin=f'http://127.0.0.1:{server.server_port}'
     bridge.dump(state/'address.json',{'origin':origin,'library':origin+'/library.html'})
@@ -521,6 +545,8 @@ def main():
         server.backups.close()
         server.team.close()
         server.server_close()
+        threading.excepthook=previous_hook
+        journal.record('app','stop','info')
 if __name__=='__main__':
     if sys.argv[1:2]==['tools']:
         if not getattr(sys,'frozen',False):sys.path.insert(0,str(Path(__file__).resolve().parents[1]))

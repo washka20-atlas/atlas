@@ -521,7 +521,7 @@ class Relay:
             finally:
                 del self._channel.session
 
-    def call(self, action: str, *, progress=None, **kwargs) -> dict:
+    def call(self, action: str, *, progress=None, download=None, **kwargs) -> dict:
         try:
             _check_request(action, kwargs)
         except RelayError:
@@ -536,12 +536,22 @@ class Relay:
         client.set_debuglevel(0)
         headers = {**self._auth, "Host": self._target.netloc, "Content-Type": "application/json"}
         try:
+            if download is not None:
+                if action != "pull" or (kwargs["project"], kwargs["after"]) != (download.project, download.after):
+                    raise RelayError("invalid_request")
+                headers["X-Atlas-Record"] = download.request()
             if action == "push" and len(body) > TRANSFER_BLOCK:
                 headers["Content-Length"] = str(len(body))
                 body = _blocks(body, progress)
             client.request("POST", "/v1/" + action, body, headers)
             with client.getresponse() as response:
-                data = _response(response, progress if action == "pull" else None)
+                if download is not None and response.status == 200 and response.getheader("X-Atlas-Record") is not None:
+                    data = download.read(response, progress)
+                else:
+                    # A v1 relay without resumption returns a complete JSON page.
+                    if download is not None and response.status == 200 and download.offset:
+                        download.reset()
+                    data = _response(response, progress if action == "pull" else None)
                 _check_result(action, data, kwargs.get("after", 0))
                 return data
         except (OSError, http.client.HTTPException, ValueError) as exc:

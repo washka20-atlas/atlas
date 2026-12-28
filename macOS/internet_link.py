@@ -12,6 +12,7 @@ import weakref
 from urllib.parse import urlsplit
 
 from direct import Direct
+from gateways import Gateways, NODES
 from team_store import local, require, save_local
 
 DISABLED = 'Пробный обмен через интернет выключен на этом Mac.'
@@ -26,6 +27,8 @@ def port(value):
 
 class Link:
     def __init__(self, binary, config):
+        self.active=''
+        self.relay=config.get('relay','auto')
         self.process = subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.DEVNULL, env={'PATH': '/usr/bin:/bin'})
         self.close = weakref.finalize(self, self._stop, self.process)
@@ -41,9 +44,32 @@ class Link:
                 self.port = port(info.get('port')) if config['test'] else None
             else:
                 self.port = port(info.get('port'))
+            if not config['test']:
+                threading.Thread(target=Link._watch,args=(weakref.ref(self),self.process.stdout),
+                                 name='atlas-relay-status',daemon=True).start()
         except (OSError, ValueError, TypeError):
             self.close()
             raise ValueError(FAILED) from None
+
+    @staticmethod
+    def _watch(ref,output):
+        try:
+            while line:=output.readline(128):
+                state=json.loads(line)
+                link=ref()
+                if not link or not isinstance(state,dict):return
+                active=state.get('active')
+                link.active=active if isinstance(active,str) and active in NODES else ''
+                del link
+        except (OSError,ValueError):
+            link=ref()
+            if link:link.active=''
+
+    def select_relay(self,name):
+        if self.relay==name or not self.alive():return
+        self.process.stdin.write(json.dumps(dict(relay=name)).encode()+b'\n')
+        self.process.stdin.flush()
+        self.relay=name
 
     def alive(self):
         return self.process.poll() is None
@@ -79,6 +105,25 @@ class Internet:
         with store.db(False) as db:
             self.enabled = local(db, 'internet-enabled', False) is True
             self.url = local(db, 'internet-url', '')
+        self.gateways=Gateways(self)
+        self.gateways.start()
+
+    def links(self):
+        # Retired routes can still hold a sibling stream or an active lease.
+        return (self.host,*self.guests.copy().values(),*self.retired.keys())
+
+    def active_relays(self):
+        return sorted({link.active for link in self.links() if link and link.alive() and link.active})
+
+    def apply_relay(self):
+        with self.lock:
+            if not self.enabled or self.store.stopping.is_set():return
+            name=self.gateways.target or 'auto'
+            for link in self.links():
+                if not link:continue
+                try:link.select_relay(name)
+                except (OSError,ValueError) as exc:
+                    self.store.debug.record('relay','relay_switch',exc=exc,relay=name)
 
     def settings(self):
         running = bool(self.host and self.host.alive())
@@ -92,6 +137,7 @@ class Internet:
         require(self.available, UNAVAILABLE)
         with self.lock:
             self._set(True)
+            self.gateways.start()
 
     def _set(self, enabled):
         with self.store.db() as db:
@@ -120,7 +166,7 @@ class Internet:
                 local_server = self.service.start()
                 number = port(urlsplit(local_server['url']).port)
                 if not self.host:
-                    self.host = Link(self.binary, dict(mode='host', secret=secret, port=number, test=self.test))
+                    self.host = self.new_link(mode='host',secret=secret,port=number)
                 url = f'iroh://{self.host.id}:{number}'
                 require(not self.url or url == self.url, 'Адрес этого Mac изменился. Проверьте данные подключения.')
                 if not self.url:
@@ -131,6 +177,10 @@ class Internet:
             except (OSError, ValueError):
                 self._stop_host()
                 raise
+
+    def new_link(self,**params):
+        if not self.test:params['relay']=self.gateways.target or 'auto'
+        return Link(self.binary,dict(test=self.test,**params))
 
     def route(self, url):
         with self.lock:
@@ -145,10 +195,10 @@ class Internet:
                 if current:
                     current.close()
                 target = urlsplit(url)
-                config = dict(mode='guest', peer=target.hostname, test=self.test)
+                config = dict(mode='guest', peer=target.hostname)
                 if self.test:
                     config['test_port'] = port(int(os.environ.get('ATLAS_INTERNET_TEST_PORT', '0')))
-                self.guests[url] = Link(self.binary, config)
+                self.guests[url] = self.new_link(**config)
             return self.guests[url].port, self.guests[url]
 
     def renew(self, url, expected, manual=False):
@@ -187,6 +237,7 @@ class Internet:
         with self.lock:
             if pause:
                 self._set(False)
+            self.gateways.close()
             for url in set(self.guests).union(self.retired.values()):
                 self.forget(url)
             self._stop_host()

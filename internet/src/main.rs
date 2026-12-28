@@ -9,7 +9,7 @@ use std::{
 };
 
 use iroh::{
-    Endpoint, EndpointAddr, EndpointId, SecretKey,
+    Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, SecretKey,
     endpoint::{
         Connection, NetReportConfig, PortmapperConfig, QuicTransportConfig, RecvStream, SendStream,
         presets,
@@ -19,11 +19,13 @@ use serde::{Deserialize, Deserializer, de::Error};
 use serde_json::json;
 use tokio::{
     net::{TcpListener, TcpStream},
-    sync::{Mutex, Semaphore, oneshot},
+    sync::{Mutex, Semaphore, oneshot, watch},
     task::JoinSet,
     time::timeout,
 };
 use zeroize::Zeroizing;
+
+mod relay;
 
 const ALPN: &[u8] = b"atlas/sync-tls/1";
 const SETUP: Duration = Duration::from_secs(12);
@@ -39,11 +41,15 @@ enum Config {
         secret: SecretKey,
         port: NonZeroU16,
         #[serde(default)]
+        relay: relay::Choice,
+        #[serde(default)]
         test: bool,
     },
     Guest {
         #[serde(deserialize_with = "hex_key")]
         peer: EndpointId,
+        #[serde(default)]
+        relay: relay::Choice,
         #[serde(default)]
         test: bool,
         test_port: Option<NonZeroU16>,
@@ -80,15 +86,24 @@ enum Route {
     Guest(TcpListener, EndpointAddr),
 }
 
-async fn start(config: Config) -> Option<(Endpoint, Route, serde_json::Value)> {
-    let (test, key, route) = match config {
-        Config::Host { secret, port, test } => {
-            (test, Some(secret), Route::Host((LOCAL, port.get()).into()))
-        }
+async fn start(config: Config) -> Option<(Endpoint, Route, serde_json::Value, RelayMap)> {
+    let (test, relay, key, route) = match config {
+        Config::Host {
+            secret,
+            port,
+            test,
+            relay,
+        } => (
+            test,
+            relay,
+            Some(secret),
+            Route::Host((LOCAL, port.get()).into()),
+        ),
         Config::Guest {
             peer,
             test,
             test_port,
+            relay,
         } => {
             if test != test_port.is_some() {
                 return None;
@@ -98,9 +113,10 @@ async fn start(config: Config) -> Option<(Endpoint, Route, serde_json::Value)> {
                 addr = addr.with_ip_addr((LOCAL, port.get()).into());
             }
             let listener = TcpListener::bind((LOCAL, 0)).await.ok()?;
-            (test, None, Route::Guest(listener, addr))
+            (test, relay, None, Route::Guest(listener, addr))
         }
     };
+    let relays = if test { RelayMap::empty() } else { relay.map() };
     let mut builder = if test {
         Endpoint::builder(presets::Minimal)
             .clear_ip_transports()
@@ -108,7 +124,7 @@ async fn start(config: Config) -> Option<(Endpoint, Route, serde_json::Value)> {
             .ok()?
             .net_report_config(NetReportConfig::minimal())
     } else {
-        Endpoint::builder(presets::N0)
+        Endpoint::builder(presets::N0).relay_mode(RelayMode::Custom(relays.clone()))
     };
     let mut transport = QuicTransportConfig::builder().max_concurrent_uni_streams(0u32.into());
     if let Some(secret) = key {
@@ -141,7 +157,7 @@ async fn start(config: Config) -> Option<(Endpoint, Route, serde_json::Value)> {
     } else if matches!(route, Route::Host(_)) {
         endpoint.online().await;
     }
-    Some((endpoint, route, ready))
+    Some((endpoint, route, ready, relays))
 }
 
 type Streams = (SendStream, RecvStream);
@@ -247,15 +263,16 @@ async fn guest(endpoint: &Endpoint, socket: TcpListener, peer: EndpointAddr) {
 async fn run() -> bool {
     let Some(config) = config() else { return false };
     let (close, mut closing) = oneshot::channel();
+    let (commands, updates) = watch::channel(RelayMap::empty());
     std::thread::spawn(move || {
-        let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
+        relay::read(io::stdin().lock(), commands);
         let _ = close.send(());
     });
     let started = tokio::select! {
         result = timeout(SETUP, start(config)) => result,
         _ = &mut closing => return true,
     };
-    let Ok(Some((endpoint, route, ready))) = started else {
+    let Ok(Some((endpoint, route, ready, relays))) = started else {
         return false;
     };
     if writeln!(io::stdout().lock(), "{ready}").is_err() {
@@ -270,6 +287,7 @@ async fn run() -> bool {
     let shutdown = tokio::select! {
         _ = serving => false,
         _ = closing => true,
+        result = relay::control(&endpoint, &relays, updates), if !relays.is_empty() => result,
     };
     let _ = timeout(Duration::from_secs(2), endpoint.close()).await;
     shutdown
@@ -294,17 +312,21 @@ mod tests {
         let host = Config::Host {
             secret: SecretKey::generate(),
             port: NonZeroU16::MIN,
+            relay: relay::Choice::default(),
             test: true,
         };
-        let (server, _, info) = start(host).await.unwrap();
+        let (server, _, info, relays) = start(host).await.unwrap();
+        assert!(relays.is_empty());
         let guest = Config::Guest {
             peer: server.id(),
+            relay: relay::Choice::default(),
             test: true,
             test_port: NonZeroU16::new(info["port"].as_u64().unwrap() as u16),
         };
-        let (endpoint, Route::Guest(_, peer), _) = start(guest).await.unwrap() else {
+        let (endpoint, Route::Guest(_, peer), _, relays) = start(guest).await.unwrap() else {
             unreachable!()
         };
+        assert!(relays.is_empty());
         let remote = Remote {
             peer,
             endpoint,

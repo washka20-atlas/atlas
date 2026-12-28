@@ -46,6 +46,7 @@ private func atlasLink(_ input: URL, origin: URL) -> URL? {
 final class AtlasApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     private var iconVariant = ""
     private let updates = AtlasUpdates(testing: isTesting)
+    private var pendingFailure: (String, Int)?
     private var service: Process?
     private var lifetime: Pipe?
     private var stopping = false
@@ -126,6 +127,21 @@ final class AtlasApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         if let service, service.isRunning { service.terminate() }
     }
 
+    func diagnostic(_ operation: String, _ code: String, line: Int = #line) {
+        guard let origin else {
+            pendingFailure = (operation, line)
+            return
+        }
+        let fields: [String: Any] = ["action": "debug_event", "area": "app", "operation": operation,
+                                     "code": code, "trace": ["main.swift:\(line)"]]
+        var request = URLRequest(url: origin.appendingPathComponent("api/team"), timeoutInterval: 3)
+        request.httpMethod = "POST"
+        request.setValue("1", forHTTPHeaderField: "X-Atlas-Client")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: fields)
+        URLSession.shared.dataTask(with: request).resume()
+    }
+
     private func startService() {
         let files = FileManager.default
         guard let binaries = Bundle.main.executableURL?.deletingLastPathComponent(),
@@ -162,12 +178,13 @@ final class AtlasApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
             DispatchQueue.main.async {
                 guard let self, self.service === task, !self.stopping else { return }
                 self.service = nil; self.origin = nil
+                self.diagnostic("subprocess", "exit")
                 self.showFailure(label("Встроенная служба остановилась. Проверьте свободное место и доступ к папке библиотеки.", "The local service stopped. Check free disk space and access to the library folder."))
             }
         }
         service = child; lifetime = input
         do { try child.run() } catch {
-            service = nil; showFailure(error.localizedDescription); return
+            service = nil; diagnostic("launch", "unavailable"); showFailure(error.localizedDescription); return
         }
         DispatchQueue.global(qos: .userInitiated).async {
             let bytes = output.fileHandleForReading.availableData
@@ -181,6 +198,10 @@ final class AtlasApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
             DispatchQueue.main.async {
                 guard self.service === child, !self.stopping else { return }
                 self.origin = url
+                if let (action, line) = self.pendingFailure {
+                    self.pendingFailure = nil
+                    self.diagnostic(action, action == "subprocess" ? "exit" : "unavailable", line: line)
+                }
                 var pages = self.pendingLinks.compactMap { atlasLink($0, origin: url) }
                 self.pendingLinks.removeAll()
                 if let project = self.pendingProject, let page = projectPage(project, origin: url) {
@@ -376,6 +397,7 @@ final class AtlasWindow: NSWindowController, NSWindowDelegate, NSToolbarDelegate
         web.configuration.userContentController.add(self, name:"atlasLanguage")
         web.configuration.userContentController.add(self, name:"atlasNotification")
         web.configuration.userContentController.add(self, name:"atlasUpdates")
+        web.configuration.userContentController.add(self, name:"atlasIssue")
         web.navigationDelegate = self; web.uiDelegate = self; web.allowsBackForwardNavigationGestures = true
         let toolbar = NSToolbar(identifier:"AtlasNavigation")
         toolbar.delegate = self; toolbar.displayMode = .iconOnly; win.toolbar = toolbar
@@ -479,6 +501,17 @@ final class AtlasWindow: NSWindowController, NSWindowDelegate, NSToolbarDelegate
     }
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.frameInfo.isMainFrame, let url = message.frameInfo.request.url, local(url) else { return }
+        if message.name == "atlasIssue", let body = message.body as? String {
+            guard !isTesting, body.utf8.count <= 1600, body.hasPrefix("## Steps to reproduce\n"),
+                  var draft = URLComponents(string: "https://github.com/washka20/atlas/issues/new") else { return }
+            draft.queryItems = [URLQueryItem(name:"body", value:body)]
+            draft.percentEncodedQuery = draft.percentEncodedQuery?.replacingOccurrences(of:"+", with:"%2B")
+            if let url = draft.url, !NSWorkspace.shared.open(url) {
+                atlas?.diagnostic("open", "unavailable")
+                errorPanel(label("Не удалось открыть GitHub.", "Couldn’t open GitHub."))
+            }
+            return
+        }
         if message.name == "atlasUpdates", let action = message.body as? String {
             atlas?.updateAction(action, from: self)
             return
@@ -507,6 +540,7 @@ final class AtlasWindow: NSWindowController, NSWindowDelegate, NSToolbarDelegate
         web.configuration.userContentController.removeScriptMessageHandler(forName:"atlasLanguage")
         web.configuration.userContentController.removeScriptMessageHandler(forName:"atlasNotification")
         web.configuration.userContentController.removeScriptMessageHandler(forName:"atlasUpdates")
+        web.configuration.userContentController.removeScriptMessageHandler(forName:"atlasIssue")
         observations.removeAll();atlas?.closed(self)
     }
     func webView(_ webView:WKWebView,didFinish navigation:WKNavigation!){
@@ -514,7 +548,16 @@ final class AtlasWindow: NSWindowController, NSWindowDelegate, NSToolbarDelegate
         atlas?.updateAction("state", from:self)
     }
     func webView(_ webView:WKWebView,didFailProvisionalNavigation navigation:WKNavigation!,withError error:Error){
-        if (error as NSError).code != NSURLErrorCancelled {loading.stringValue=label("Не удалось загрузить библиотеку", "Couldn’t load the library");loading.isHidden=false}
+        if (error as NSError).code != NSURLErrorCancelled {atlas?.diagnostic("navigate", "network");loading.stringValue=label("Не удалось загрузить библиотеку", "Couldn’t load the library");loading.isHidden=false}
+    }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        atlas?.diagnostic("window", "exit")
+    }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        if (error as NSError).code != NSURLErrorCancelled { atlas?.diagnostic("load", "network") }
+    }
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        if (error as NSError).code != NSURLErrorCancelled { atlas?.diagnostic("download", "io") }
     }
     func webView(_ webView:WKWebView,decidePolicyFor action:WKNavigationAction,decisionHandler:@escaping(WKNavigationActionPolicy)->Void){
         guard let url=action.request.url else{decisionHandler(.cancel);return}
