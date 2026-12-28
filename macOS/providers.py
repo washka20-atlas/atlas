@@ -447,6 +447,7 @@ def _sandbox(binary, kind, work, authenticated, *, offline=False):
     if authenticated and not offline:
         profile += '(allow network-outbound (remote tcp "*:443") (literal "/private/var/run/mDNSResponder"))\n'
     auth = work / "unused"
+    params = {}
     if authenticated and kind == "codex":
         # Codex checks managed preferences at startup. Allow only the two read-only change counters.
         profile += ('(allow ipc-posix-shm-read* (ipc-posix-name "apple.cfprefs.daemonv1") '
@@ -460,15 +461,18 @@ def _sandbox(binary, kind, work, authenticated, *, offline=False):
     elif kind == "claude":
         env["CLAUDE_CODE_TMPDIR"] = str(work)
         if authenticated:
-            # Let the native client locate its Keychain entry. File access is still confined to WORK.
+            # Let the native client locate its Keychain entry. Outside WORK it can read only the encrypted login keychain.
             import pwd
             _verify_claude(binary)
             user = pwd.getpwuid(os.getuid()).pw_name
             env.update(HOME=str(Path.home()), USER=user, LOGNAME=user)
-            profile += '(allow file-read* file-map-executable process-exec (literal "/usr/bin/security"))\n'
+            params["KEYCHAIN"] = (Path.home() / "Library/Keychains/login.keychain-db").resolve()
+            profile += ('(allow file-read* file-map-executable process-exec (literal "/usr/bin/security"))\n'
+                        '(allow file-read* (literal (param "KEYCHAIN")))\n')
         env.update(CLAUDE_CODE_DISABLE_AUTO_MEMORY="1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
                    CLAUDE_CODE_SKIP_PROMPT_HISTORY="1", DISABLE_AUTOUPDATER="1")
     return [launcher, "-D", f"WORK={work}", "-D", f"BIN={binary}", "-D", f"AUTH={auth}",
+            *(part for name, value in params.items() for part in ("-D", f"{name}={value}")),
             "-p", profile, str(binary)], env
 
 

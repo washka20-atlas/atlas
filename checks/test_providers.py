@@ -337,6 +337,11 @@ class CLITests(unittest.TestCase):
                 self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN",env)
                 self.assertNotIn(str(Path.home()),args[args.index("-p")+1])
                 self.assertEqual("/usr/bin/security" in args[args.index("-p")+1],authenticated)
+                # security reads the login keychain file itself, so the client needs this one path and nothing else in home.
+                keychain=(Path.home()/"Library/Keychains/login.keychain-db").resolve()
+                self.assertEqual(f"KEYCHAIN={keychain}" in args,authenticated)
+                rules=[line for line in args[args.index("-p")+1].splitlines() if "KEYCHAIN" in line]
+                self.assertEqual(rules,['(allow file-read* (literal (param "KEYCHAIN")))'] if authenticated else [])
 
             verify.assert_called_once_with(self.temp/'claude')
             self.assertEqual(env["USER"],env["LOGNAME"])
@@ -370,7 +375,9 @@ class CLITests(unittest.TestCase):
                 return args[args.index("-p")+1]
             self.assertNotIn("apple.cfprefs", profile("claude", True))
             self.assertNotIn("apple.cfprefs", profile("codex", False))
-            rule = next(line for line in profile("codex", True).splitlines() if "apple.cfprefs" in line)
+            signed = profile("codex", True)
+            self.assertNotIn("KEYCHAIN", signed)
+            rule = next(line for line in signed.splitlines() if "apple.cfprefs" in line)
             self.assertTrue(rule.startswith("(allow ipc-posix-shm-read* "))
             self.assertIn(f'"apple.cfprefs.{os.getuid()}v1"', rule)
             self.assertIn('"apple.cfprefs.daemonv1"', rule)
