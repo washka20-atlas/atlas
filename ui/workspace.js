@@ -88,8 +88,9 @@ window.createAtlasWorkspace=function(ui){
     if(page==='canvas'||!page){
       canvasDrawer=ui.drawer();
       if(!canvas){
-        stage.style.setProperty('--ws-w',stage.clientWidth+'px');
-        stage.style.setProperty('--ws-h',stage.clientHeight+'px');
+        const {clientWidth,clientHeight}=stage;
+        stage.style.setProperty('--ws-w',clientWidth+'px');
+        stage.style.setProperty('--ws-h',clientHeight+'px');
         window.atlasReview?.cancelPick();
       }
     }
@@ -108,7 +109,9 @@ window.createAtlasWorkspace=function(ui){
     live.mode(canvas);
     if(!canvas)ui.dashboard(false).catch(report);
     if(canvas)schedule();
-    window.atlasCanvas.previews?.(canvas);
+    if(canvas){
+      requestAnimationFrame(()=>{if(page==='canvas')window.atlasCanvas.previews?.(true);});
+    }else window.atlasCanvas.previews?.(false);
     selection();
     if(!restored&&!motionPreference.matches){
       const target=canvas?header:chat?panel:jobs;

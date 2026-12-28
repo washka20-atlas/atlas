@@ -39,20 +39,21 @@ def visual_key(pkg,screen):
     from urllib.parse import unquote
     import posixpath
     files=pkg['files'];used={}
-    def visit(path):
-        if path not in files or path in used:return
+    # A recursive closure keeps the entire file map alive until cyclic GC runs.
+    pending=[screen['file'],*pkg.get('css',[])]
+    for field,key in [('kits','kit'),('themes','theme')]:
+        path=pkg.get(field,{}).get(pkg.get('view',{}).get(key))
+        if path:pending.append(path)
+    while pending:
+        path=pending.pop()
+        if path not in files or path in used:continue
         source=files[path];used[path]=variants.digest(source)
         if path.lower().endswith(('.htm','.html','.css')):
             refs=re.findall(r'''(?:\b(?:href|src|poster)\s*=\s*["']|url\(\s*["']?|@import\s+["'])([^"')\s<>]+)''',source,re.I)
             for ref in refs:
                 if ref.startswith('#') or ':' in ref or ref.startswith('//'):continue
                 rel=unquote(ref.split('?')[0].split('#')[0])
-                visit(posixpath.normpath(rel.lstrip('/') if rel.startswith('/') else posixpath.join(posixpath.dirname(path),rel)))
-    visit(screen['file'])
-    for path in pkg.get('css',[]):visit(path)
-    for field,key in [('kits','kit'),('themes','theme')]:
-        path=pkg.get(field,{}).get(pkg.get('view',{}).get(key))
-        if path:visit(path)
+                pending.append(posixpath.normpath(rel.lstrip('/') if rel.startswith('/') else posixpath.join(posixpath.dirname(path),rel)))
     return signature([used,screen.get('width'),screen.get('height')])
 def current(db,root,board,path):
     pkg,key=variants.run(db,root,board,path,{'action':'package'})

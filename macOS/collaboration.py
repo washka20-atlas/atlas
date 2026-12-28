@@ -79,6 +79,10 @@ class Team:
         self.store=Store(host.database)
         self.store.inplace_nonce=uid()
         self.setup=SetupAdvisor(self.store)
+        self._ballot_lock=threading.Lock()
+        self._ballot_keys={}
+        self._warming=None
+        self._project_headers={}
         self.sync=Sync(self)
         self.rules=team_settings.validate_rules
         self.jobs=Jobs(self)
@@ -139,18 +143,30 @@ class Team:
         return result
 
     def projects(self,db):
-        rows=db.execute("""SELECT r.k,json_extract(cast(r.body as text),'$.title') title,
+        rows=db.execute("""SELECT r.k,r.rowid,
             x.role,x.peer_name,x.state,m.body,s.body,r.rev
             FROM records r LEFT JOIN team_rooms x ON x.board=r.k
             LEFT JOIN records m ON m.space='library-meta' AND m.k=r.k
             LEFT JOIN team_local s ON s.k='source:'||r.k
-            WHERE r.space IN ('items','team-items') AND json_extract(cast(r.body as text),'$.kind')='board'""")
+            WHERE r.space IN ('items','team-items')""")
+        # Reuse only the two fields embedded in large documents. Access and metadata stay live.
+        previous=self._project_headers
+        headers={}
         result=[]
-        for bid,title,role,peer,state,metadata,source,revision in rows:
+        for bid,rowid,role,peer,state,metadata,source,revision in rows:
             meta=json.loads(metadata) if metadata else {}
             if meta.get('trashed') or meta.get('purged'):continue
+            key=(bid,rowid,revision)
+            header=previous.get(key)
+            if header is None:
+                header=tuple(db.execute("""SELECT json_extract(CAST(body AS TEXT),'$.kind'),
+                    json_extract(CAST(body AS TEXT),'$.title') FROM records WHERE rowid=?""",(rowid,)).fetchone())
+            headers[key]=header
+            kind,title=header
+            if kind!='board':continue
             result.append(dict(board=bid,source=json.loads(source) if source else '',title=meta.get('title') or title,
                                path=board_url(bid),role=role,peer_name=peer or '',state=state,rev=revision))
+        self._project_headers=headers
         return result
 
     def activity(self,db,label,actor,inbox):
@@ -324,16 +340,63 @@ class Team:
         self.jobs.schedule(db,board,item)
         return dict(id=item['id'],thread=thread or item['id'])
 
+    def _warm_versions(self,board,entry):
+        versions,pkg,rows=entry
+        try:
+            for sid,screen in rows.items():
+                if self.store.stopping.is_set():break
+                with self._ballot_lock:
+                    if self._ballot_keys.get(board,(None,None))[1] is not versions:return
+                    if sid in versions:continue
+                key=projects.visual_key(pkg,screen)
+                with self._ballot_lock:
+                    versions[sid]=key
+        finally:
+            with self._ballot_lock:
+                self._warming=None
+
+    def _screen_versions(self,db,board,ids):
+        # Only library records have a reliable revision for every resource.
+        revision=None
+        if not board.startswith('disk:') and board!='board:atlas-desktop-workspace':
+            revision=variants.item_revision(db,board)
+        wanted={sid for sid in ids if isinstance(sid,str)}
+        if revision is None:
+            pkg=variants.run(db,self.root,board,path_for(board),{'action':'package'})[0]
+            rows=projects.screen_index(pkg)
+            return {sid:projects.visual_key(pkg,rows[sid]) for sid in wanted if sid in rows}
+        marker=variants.record(db,'library-meta',board) or {}
+        if marker.get('purged') or marker.get('trashed'):raise ValueError('Холст находится в корзине.')
+        with self._ballot_lock:
+            cached=self._ballot_keys.get(board)
+            versions=cached[1] if cached and cached[0]==revision else {}
+            missing=wanted-versions.keys()
+            if not missing:return versions
+            if self._warming and self._warming[0] is versions:
+                _,pkg,rows=self._warming
+            else:
+                pkg=variants.run(db,self.root,board,path_for(board),{'action':'package'})[0]
+                rows=projects.screen_index(pkg)
+            for sid in missing:
+                if sid in rows:versions[sid]=projects.visual_key(pkg,rows[sid])
+            if len(rows)>512:return versions
+            self._ballot_keys[board]=(revision,versions)
+            if len(self._ballot_keys)>4:self._ballot_keys.pop(next(iter(self._ballot_keys)))
+            # One transient package at most. Other boards retain only computed hashes.
+            if self._warming is None and len(versions)<len(rows):
+                self._warming=(versions,pkg,rows)
+                threading.Thread(target=self._warm_versions,args=(board,self._warming),daemon=True).start()
+            return versions
+
     def ballots(self,db,board,ids):
         require(isinstance(ids,list) and 1<=len(ids)<=32,'Выделите экран.')
-        pkg=snapshot(db,self.root,board)['package']
-        rows=projects.screen_index(pkg)
+        versions=self._screen_versions(db,board,ids)
         actor=self.store.actor(db,board)
         rules=local(db,'rules:'+board,SETTINGS)
         result=[]
         for sid in ids:
-            if not isinstance(sid,str) or sid not in rows:continue
-            version=projects.visual_key(pkg,rows[sid])
+            if not isinstance(sid,str) or sid not in versions:continue
+            version=versions[sid]
             saved=local(db,'votes:'+board+':accept:'+sid,{})
             valid=saved.get('rules')==rules and saved.get('version')==version
             voters=saved.get('people',[]) if valid else []

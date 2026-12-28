@@ -160,7 +160,7 @@ Verify the archive before running anything from it, including `make help`. A Mak
 **Build from source.** On a trusted build machine, check out a verified revision. Install the Go version specified in `server/go.mod`, Python 3.9+, GNU Make, and curl. Allow access to Go modules and the Caddy release. From the repository root, run
 
 ```sh
-make linux-release VERSION=0.4.5
+make linux-release VERSION=0.4.6
 ```
 
 The `dist/` directory will contain `atlas-linux-amd64.tar.gz`, `atlas-linux-arm64.tar.gz`, and `SHA256SUMS`. Both archives include the server binary, [Caddy 2.11.9](https://github.com/caddyserver/caddy/releases/tag/v2.11.9) verified against a pinned SHA-512 digest, its license, service configuration, and the installer. Go is not required on the target server. Transfer the archive securely and confirm its hash over an independent channel, or sign the manifest.

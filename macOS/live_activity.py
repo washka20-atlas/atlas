@@ -83,9 +83,7 @@ def _revision(db, root, board):
         drafts = db.execute("""SELECT rowid,rev FROM records WHERE space='drafts'
                               AND k>=? AND k<? ORDER BY k""", (prefix+':',prefix+';'))
         return (metadata.st_ino, metadata.st_size, metadata.st_mtime_ns, tuple(map(tuple,drafts)))
-    row = db.execute('SELECT rowid,rev FROM records WHERE space=? AND k=?',
-                     (variants.storage_space('items',board),board)).fetchone()
-    return tuple(row) if row else None
+    return variants.item_revision(db, board)
 
 
 def publish(jobs, job, stop, html, chars):

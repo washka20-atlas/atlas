@@ -43,6 +43,43 @@ class Queue(unittest.TestCase):
     def call(self, action, **args):
         return self.team.command(dict(action=action, **args))
 
+    def test_project_headers_refresh_only_changed_documents(self):
+        with self.store.db() as db:
+            reads = []
+            db.set_trace_callback(lambda sql: reads.append(sql) if 'json_extract' in sql else None)
+            self.assertEqual(self.team.projects(db)[0]['title'], 'Заказ')
+            self.assertEqual(len(reads), 1)
+            variants.write(db, 'library-meta', 'local', {'title':'Другое имя'})
+            self.assertEqual(self.team.projects(db)[0]['title'], 'Другое имя')
+            self.assertEqual(len(reads), 1)
+            variants.write(db, 'items', 'local', {'kind':'artifact', 'title':'Файл'})
+            self.assertEqual(self.team.projects(db), [])
+            self.assertEqual(len(reads), 2)
+
+    def test_ballots_reuse_only_versions_until_shared_css_changes(self):
+        with self.store.db() as db:
+            row = variants.record(db, 'items', 'local')
+            pkg = row['package']
+            pkg['screens'].append(dict(id='a', file='a.html'))
+            pkg['files'].update({'a.html':'A', 'style.css':'p{color:red}'})
+            pkg['css'] = ['style.css']
+            variants.write(db, 'items', 'local', row)
+        with patch.object(variants, 'run', wraps=variants.run) as load:
+            first = self.call('ballots', board='local', ids=['a'])[0]
+            with self.store.db() as db:
+                save_local(db, 'accepted:local:a', first['version'])
+            current = self.call('ballots', board='local', ids=['b', 'a'])
+            self.assertEqual([r['id'] for r in current], ['b', 'a'])
+            self.assertTrue(current[1]['accepted'])
+            self.assertEqual(load.call_count, 1)
+            with self.store.db() as db:
+                pkg['files']['style.css'] = 'p{color:blue}'
+                variants.write(db, 'items', 'local', row)
+            changed = self.call('ballots', board='local', ids=['a'])[0]
+            self.assertNotEqual(first['version'], changed['version'])
+            self.assertFalse(changed['accepted'])
+            self.assertEqual(load.call_count, 2)
+
     def test_detached_reply_stays_detached_in_automatic_and_explicit_questions(self):
         model = uid()
         with self.store.db() as db:

@@ -25,6 +25,11 @@ def draft_owner(key,package_key):
     return 'board:'+package_key
 
 
+def item_revision(db,board):
+    row=db.execute('SELECT rowid,rev FROM records WHERE space=? AND k=?',
+                   (storage_space('items',board),board)).fetchone()
+    return tuple(row) if row else None
+
 def record(db,space,key):
     space=storage_space(space,key)
     row=db.execute('SELECT body FROM records WHERE space=? AND k=?',(space,key)).fetchone()

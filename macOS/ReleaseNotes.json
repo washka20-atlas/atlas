@@ -1,18 +1,12 @@
 {
-  "version": "0.4.5",
-  "build": 11,
+  "version": "0.4.6",
+  "build": 12,
   "en": [
-    "Open Settings → Over the internet to compare four iroh relays. Atlas checks latency, packet loss and HTTPS availability. Let Atlas choose automatically, or pick a home relay for this Mac.",
-    "Large downloads can resume inside a journal entry. The connection window shows the entry number and saved data. Update both Macs and any self-hosted relay for this to work.",
-    "If Atlas repeatedly fails to verify or apply the same change, it pauses and offers a manual retry. Use Settings → Diagnostics to review recent failures.",
-    "Turn on debug mode to record local technical traces across the app. Copy or save a report, or review an excerpt before opening a public GitHub issue. Atlas never publishes a ticket on its own.",
-    "Switching canvas pages refreshes the new previews without requiring an extra pan or zoom."
+    "Switching between screens on large boards no longer keeps extra copies of project files alive while Atlas checks screen revisions.",
+    "Opening settings and switching views reuses project titles for unchanged boards. The selected screens get priority when Atlas checks votes."
   ],
   "ru": [
-    "В «Настройках» → «Через интернет» можно сравнить четыре шлюза iroh по пингу, потерям пакетов и доступности HTTPS. Оставьте автоматический выбор или выберите шлюз для этого Mac вручную.",
-    "При обрыве большой записи Атлас может продолжить с сохранённого места. Окно обмена показывает номер записи и объём для докачки. Обновите оба Mac и свою службу обмена, если она у вас есть.",
-    "Если одну и ту же правку несколько раз не удаётся проверить или применить, Атлас приостановит повторы. Откройте диагностику или повторите вручную.",
-    "В «Настройках» → «Диагностика» включите режим отладки для всего приложения. Журнал можно скопировать, скачать или просмотреть фрагмент для публичного обращения на GitHub. Публикацию подтверждаете вы.",
-    "При смене страницы на холсте новые экраны появляются без дополнительного сдвига или масштабирования."
+    "При переключении экранов на больших досках Атлас освобождает копии файлов сразу после проверки версий.",
+    "Настройки и разделы проекта открываются без повторного разбора неизменённых досок. При проверке голосов Атлас сначала обрабатывает выбранные экраны."
   ]
 }

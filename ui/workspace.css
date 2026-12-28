@@ -237,11 +237,12 @@ body[data-mode=canvas] #teamPanel .at-composer{margin-bottom:13px}
 body[data-mode=canvas] #teamPanel .at-tabs [role=tab]{font-size:13px}
 body[data-mode=canvas] #teamPanel .at-threadbar{padding-block:7px}
 body[data-mode=canvas] #teamPanel .at-threadbar>strong{font-size:13px}
-body[data-mode=canvas]:not(.presenting) #stage{
+/* Keep inherited canvas colors stable when switching to discussions or tasks. */
+body[data-mode]:not(.presenting) #stage{
   --paper:var(--ws-sheet);--grid:#d6dee9;--surface:var(--ws-surface);
   --line:var(--ws-border);--accent:var(--ws-accent);--tint:var(--ws-tint);--hover:var(--ws-field)
 }
-[data-atlas-color=dark] body[data-mode=canvas]:not(.presenting) #stage{--paper:#121516;--grid:#2c3433}
+[data-atlas-color=dark] body[data-mode]:not(.presenting) #stage{--paper:#121516;--grid:#2c3433}
 body[data-mode=canvas] #side{background:var(--ws-surface);--accent:var(--ws-accent);--tint:var(--ws-tint);border-color:var(--ws-border)}
 body[data-mode=canvas] :is(#teamToggle[aria-expanded=true],#discussionPin[aria-pressed=true]){background:var(--ws-tint);color:var(--ws-accent)}
 body[data-mode=canvas] .controls{right:50%;transform:translateX(50%);border-radius:12px;min-height:44px;gap:2px}
