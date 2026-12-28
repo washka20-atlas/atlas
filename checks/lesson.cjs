@@ -18,11 +18,11 @@ async function run(){
   const shot=async n=>{
     if(process.env.ATLAS_SHOTS)await page.screenshot({path:path.join(process.env.ATLAS_SHOTS,engine+'-'+n+'.png'),animations:'disabled'});
   };
-  async function saved(scene){
-    await page.waitForFunction(async s=>{
-      const response=await window.atlasHost.api('intro');
-      return response.value?.lesson?.scene===s;
-    },scene);
+  async function saved(scene,note){
+    await page.waitForFunction(async expected=>{
+      const current=(await window.atlasHost.api('intro')).value?.lesson;
+      return current?.scene===expected.scene&&current.note===expected.note;
+    },{scene,note});
   }
   try{
     await page.goto(url);
@@ -57,11 +57,14 @@ async function run(){
     await lesson('place');await phase('mark');await shot('mark');
     const field=panel.locator('#intro-note');
     assert.equal(await field.evaluate(e=>document.activeElement===e),true);
-    await field.fill('Оставим название формата.');await page.keyboard.press('Escape');
-    await phase('aim');await lesson('place');
-    assert.equal(await field.inputValue(),'Оставим название формата.');
-    await saved('mark');await page.reload();
-    await phase('mark');assert.equal(await field.inputValue(),'Оставим название формата.');
+    const note='Оставим название формата.';
+    await field.fill(note);await page.keyboard.press('Escape');
+    await phase('aim');
+    // Both visits use "mark". Confirm the intervening save before testing the second one.
+    await saved('aim',note);await lesson('place');
+    assert.equal(await field.inputValue(),note);
+    await saved('mark',note);await page.reload();
+    await phase('mark');assert.equal(await field.inputValue(),note);
     await page.setViewportSize({width:320,height:600});await shot('small');
     for(const locator of [field,panel.locator('[data-lesson="post"]')]){
       const box=await locator.boundingBox();assert.ok(box&&box.x>=0&&box.y>=0&&box.x+box.width<=321&&box.y+box.height<=601);
