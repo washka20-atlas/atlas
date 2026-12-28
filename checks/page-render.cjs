@@ -37,18 +37,35 @@ async function run() {
     await site.api('items?id=' + item.id, { rev: 0, value: item });
     browser = await playwright[engine].launch({ headless: true, executablePath: process.env.ATLAS_EXECUTABLE });
     const page = await browser.newPage({ locale: 'ru-RU', viewport: { width: 1280, height: 800 } });
-    page.setDefaultTimeout(7500);
     const errors = [];
     page.on('pageerror', e => errors.push(e.message));
     const tab = name => page.locator('#pageList').getByRole('button', { name, exact: true });
-    const full = () => page.waitForFunction(n => pageScreens.length === n &&
-      pageScreens.every(s => s.area.querySelector('canvas.miniature')?.getClientRects().length), count);
     const shot = async name => {
       if (process.env.ATLAS_SHOTS) await page.screenshot({path: path.join(process.env.ATLAS_SHOTS, engine + '-page-' + name + '.png')});
     };
+    async function full() {
+      try {
+        await page.waitForFunction(n => {
+          if (pageScreens.length !== n) return false;
+          const previews = pageScreens.map(s => s.area.querySelector('canvas.miniature'));
+          // Avoid forcing layout while WebKit is still rasterizing the batch.
+          return previews.every(Boolean) && previews.every(node => node.getClientRects().length);
+        }, count);
+      } catch (error) {
+        const state = await page.evaluate(() => ({
+          page: activePage, zoom: camera.k, hidden: document.hidden, inert: stage.inert,
+          pending: previewQueue.size, near: pageScreens.filter(s => s.near).length,
+          missing: pageScreens.filter(s => !s.area.querySelector('canvas.miniature')).map(s => s.id)
+        }));
+        await shot('incomplete');
+        throw new Error(JSON.stringify({state, errors}), {cause: error});
+      }
+    }
     await page.goto(site.origin + '/index.html?item=' + item.id);
     await tab(pages[0]).waitFor();
     await full();
+    // Cold start uses Playwright's navigation budget. Keep interactions on the shorter deadline.
+    page.setDefaultTimeout(7500);
     await shot('initial');
     const original = await page.locator('.card[data-id="order0"] canvas.miniature').elementHandle();
     for (const [index, name] of [pages[1], pages[0], pages[1]].entries()) {
