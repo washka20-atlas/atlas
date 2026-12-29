@@ -233,7 +233,11 @@ def install_snapshot(db, board, snap):
 
 
 def save_package(db, board, pkg):
-    require(pkg.get('key')==board and len(packed(pkg))<=MAX_EVENT,'Недопустимый размер или ключ проекта.')
+    require(pkg.get('key')==board,'Недопустимый ключ проекта.')
+    size=len(packed(pkg))
+    require(size<=transport.MAX_SNAPSHOT,'Копия проекта превышает 128 МиБ. Выберите меньше версий.')
+    require(size<=MAX_EVENT or local(db,'blobs:'+board) is True,
+            'Для этого проекта нужна ускоренная передача в Атласе 0.4.8.')
     projects.checked_snapshot(dict(package=pkg,title=pkg['name'],layout={},notes={},comments=[]))
     variants.write(db,'items',board,dict(id=board,kind='board',title=pkg['name'],
                                          package=pkg,count=len(pkg['screens']),time=now()))

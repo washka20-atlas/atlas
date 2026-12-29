@@ -108,8 +108,9 @@ class Team:
         for name in ('team_parts','team_rejected','team_outbox','team_seen','team_feed','team_reads','team_snapshots',
                      'team_auto','team_jobs','team_keys','team_rooms'):
             db.execute(f'DELETE FROM {name} WHERE board=?',(board,))
-        for key in ('permit:','repo:','rules:','remote-models:','inplace:','source:','thread-reads:'):
+        for key in ('permit:','repo:','rules:','remote-models:','inplace:','source:','thread-reads:','blobs:'):
             db.execute('DELETE FROM team_local WHERE k=?',(key+board,))
+        self.sync.blobs.clear(db,board)
         team_settings.invalidate_votes(db,board)
         prefix='edit:'+board+':'
         db.execute('DELETE FROM team_local WHERE substr(k,1,length(?))=?',(prefix,prefix))
@@ -118,9 +119,14 @@ class Team:
         if info is None:info=room(db,board)
         if not info:return None
         result={k:info[k] for k in ('server','role','peer_role','owner','peer','peer_name','state','pending','cursor')}
+        fast=local(db,'blobs:'+board,False)
+        if fast:
+            result['blobs']=True
+            if installed:=local(db,'blob-result:'+board):result['blobResult']=installed
+            elif info['state']=='receiving' and (saved:=self.sync.blobs.saved(db,board)):result['saved']=saved
         if info['invite'] and (info['pending'] or info['state']=='pending'):
             member=info['pending'] if info['role']=='owner' else self.store.actor(db,board)
-            result['words']=transport.words(info['project'],self.store.vault.open(info['invite']),info['owner'],member)
+            result['words']=transport.words(info['project'],self.store.vault.open(info['invite']),info['owner'],member,fast)
         result['queued']=info['queued'] if 'queued' in info else db.execute(
             'SELECT count(*) FROM team_outbox WHERE board=?',(board,)).fetchone()[0]
         result['connection'],result['error'],issue=self.sync.connection(board)
@@ -661,7 +667,7 @@ class Team:
         if action=='share':return self.sync.share(args)
         if action=='peek':
             item=transport.parse_invite(args['link'])
-            return {k:item[k] for k in ('url','owner','role','project')}
+            return {k:item[k] for k in ('url','owner','role','project','blobs') if k in item}
         if action=='join':return self.sync.join(args['link'],args.get('consent'))
         if action in ('accept','reject','revoke'):return self.sync.control(action,args)
         if action=='dashboard':

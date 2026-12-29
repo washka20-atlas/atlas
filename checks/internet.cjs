@@ -26,14 +26,14 @@ async function shot(page,label){
   // У фоновой вкладки WebKit переход может оставаться на паузе.
   await page.screenshot({path:path.join(process.env.ATLAS_SHOTS,engine+'-internet-'+label+'.png'),animations:'disabled'});
 }
-async function createProject(who){
-  const id=randomUUID(),title='Проверка соединения';
-  const pkg={name:title,key:id,schema:1,files:{'home.html':'<title>Пример</title><h1>Проверка связи</h1>'},
+async function createProject(who,extra=''){
+  const id=randomUUID(),title=extra?'HTML Transfer':'Проверка соединения';
+  const pkg={name:title,key:id,schema:1,files:{'home.html':'<title>Пример</title><h1>Проверка связи</h1>'+extra},
     screens:[{id:'home',file:'home.html',title:'Пример'}]};
   await who.api('items?id='+id,{rev:0,value:{id,title,package:pkg,count:1,kind:'board',time:Date.now()}});
   return id;
 }
-async function preview(guest,link){
+async function preview(guest,link,blobs=false){
   await guest.locator('#hub-files summary').click();
   await guest.locator('#teamJoin').click();
   const panel=connect(guest);
@@ -41,6 +41,7 @@ async function preview(guest,link){
   await button(panel,'Проверить приглашение').click();
   await panel.getByText('Проверьте приглашение через интернет').waitFor();
   await panel.getByText(/Публичные узлы iroh/).waitFor();
+  assert.equal(await panel.getByText(/iroh-blobs/).count(),blobs?1:0);
   assert.ok(await button(panel,'Разрешить и подключиться').isDisabled());
   assert.doesNotMatch(await panel.innerText(),/iroh:\/\/|atlas:\/\/|[a-f0-9]{64}/);
 }
@@ -144,6 +145,78 @@ async function transfer(guest,board,show){
   assert.ok(await progress.isHidden()&&await retry.isHidden());
 }
 
+async function blobTransfer(a,b,open,actions,direct){
+  const payload='<!--'+'x'.repeat(1024*1024)+'-->';
+  const id=await createProject(a,payload);
+  const owner=await open(a,'/index.html?item='+id),left=connect(owner);
+  await owner.locator('#teamInvite').click();
+  const speed=left.getByRole('checkbox',{name:'Ускорить первую загрузку'});
+  const server=left.getByLabel('Служба проекта',{exact:true});
+  await speed.check();
+  await server.selectOption(direct);
+  assert.ok(await speed.isHidden());
+  await server.selectOption('internet');
+  assert.equal(await speed.isChecked(),false);
+  await speed.check();
+  await left.getByText(/0\.4\.8/).waitFor();
+  await shot(owner,'blob-invite');
+  await button(left,'Создать ссылку').click();
+  await button(left,'Скопировать ссылку').click();
+  await left.getByText(/Ссылка скопирована/).waitFor();
+  assert.equal(actions.at(-1).blobs,true);
+  const board=(await settings(a)).projects.find(p=>p.source===id).board;
+  assert.equal((await settings(a,board)).room.blobs,true);
+  const guest=await open(b,'/library.html',true),right=connect(guest);
+  await preview(guest,await owner.evaluate(()=>window.copiedLink),true);
+  await right.getByText(/Первая загрузка через iroh-blobs.*128 МиБ.*64 МиБ/).waitFor();
+  await shot(guest,'blob-preview');
+  await right.getByLabel('Я согласен на пробную связь через iroh').check();
+  await button(right,'Разрешить и подключиться').click();
+  await words(guest).first().waitFor();
+  const show=await replay(guest,board);
+  const progress={direction:'pull',blobs:true,total:1048576,bytes:262144,offset:131072,route:'relay'};
+  await show({state:'receiving',connection:'transferring',progress});
+  await owner.bringToFront();
+  await words(owner).first().waitFor();
+  assert.ok(JSON.stringify(await words(owner).allTextContents())===JSON.stringify(await words(guest).allTextContents()));
+  await left.getByLabel('Мы сверили все четыре слова, они совпали').check();
+  await button(left,'Разрешить доступ').click();
+  await left.getByText('Служба на связи').waitFor();
+  await guest.bringToFront();
+  const meter=right.getByRole('progressbar',{name:'Загрузка сжатой копии'});
+  await meter.waitFor();
+  assert.equal(await meter.getAttribute('value'),String(progress.bytes));
+  assert.equal(await meter.getAttribute('max'),String(progress.total));
+  assert.equal(await meter.getAttribute('aria-valuetext'),'Получаем сжатую копию · 25% · 256 КиБ из 1 МиБ');
+  const almost=await guest.evaluate(()=>{
+    const total=70*1024*1024;
+    return window.atlasConnect.transferLabel({progress:{blobs:true,bytes:total-1,total}});
+  });
+  assert.match(almost,/99% · 69,99 МиБ из 70 МиБ/);
+  assert.doesNotMatch(await right.innerText(),/Получено пакетов|Ждём первый пакет|Получаем изменение/);
+  await right.getByText(/Через шлюз iroh/).waitFor();
+  await shot(guest,'blob-progress');
+  await show({state:'receiving',connection:'offline',issue:'interrupted',progress:null,saved:{...progress,bytes:progress.offset,offset:0}});
+  await right.getByText(/продолжится автоматически/).waitFor();
+  assert.equal(await meter.getAttribute('value'),String(progress.offset));
+  await right.getByText('Сохранено для докачки · 12% · 128 КиБ из 1 МиБ',{exact:true}).waitFor();
+  await shot(guest,'blob-resume');
+  await show(null);
+  await right.getByText('Первая загрузка',{exact:true}).waitFor();
+  const {blobResult}= (await settings(b,board)).room;
+  assert.ok(blobResult.total>0&&blobResult.original>=payload.length);
+  assert.match(blobResult.route,/^(direct|relay|unknown)$/);
+  assert.match(await right.innerText(),/Получено · [\d,]+ КиБ · До сжатия · 1 МиБ/);
+  const accepted=(await b.api('items?id='+board)).value;
+  assert.ok(accepted.package.files['home.html'].endsWith(payload));
+  await guest.evaluate(()=>window.atlasLanguage.set('en'));
+  await right.getByText('Initial download',{exact:true}).waitFor();
+  await right.getByText(/Received · [\d.]+ KiB · Before compression · 1 MiB/).waitFor();
+  assert.doesNotMatch(await right.innerText(),/[А-Яа-яЁё]|iroh:\/\/|atlas:\/\/|[a-f0-9]{64}/);
+  await shot(guest,'blob-complete-en');
+  await guest.close();await owner.close();
+}
+
 (async()=>{
   assert.ok(process.env.ATLAS_INTERNET_BINARY,'Для теста укажите ATLAS_INTERNET_BINARY');
   const temp=await fs.realpath(await fs.mkdtemp(path.join(process.env.ATLAS_CHECK_DIR||os.tmpdir(),'atlas-internet-')));
@@ -155,8 +228,8 @@ async function transfer(guest,board,show){
     page.on('pageerror',error=>errors.push(error.message));
     page.on('request',req=>{
       if(req.method()!=='POST'||req.url()!==who.origin+'/api/team')return;
-      const {action,host,consent}=req.postDataJSON();
-      if(['internet_start','internet_stop','join','share'].includes(action))actions.push({action,host,consent});
+      const {action,host,consent,...rest}=req.postDataJSON();
+      if(['internet_start','internet_stop','join','share'].includes(action))actions.push({action,host,consent,...('blobs' in rest?{blobs:rest.blobs}:{})});
     });
     await page.addInitScript(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.copiedLink=text;}}}));
     await page.goto(who.origin+route);
@@ -194,8 +267,10 @@ async function transfer(guest,board,show){
     assert.doesNotMatch(await left.innerText(),/iroh:\/\/|[a-f0-9]{64}/);
     process.env.ATLAS_INTERNET_TEST_PORT=String(channel.test_port);
     stage('Создание и копирование приглашения');
+    assert.equal(await left.getByRole('checkbox',{name:'Ускорить первую загрузку'}).isChecked(),false);
     await button(left,'Создать ссылку').click();
     await left.getByText(/Четыре слова появятся здесь/).waitFor();
+    assert.ok(!('blobs' in actions.at(-1)));
     await left.getByText(/«Входящие»/).waitFor();
     assert.equal(await words(owner).count(),0);
     await shot(owner,'invited');
@@ -305,6 +380,9 @@ async function transfer(guest,board,show){
     assert.equal(await prefs(owner).getByLabel('Сетевой адрес этого Mac').inputValue(),'127.0.0.1');
     await button(prefs(owner),'Запустить прямую связь').click();
     await prefs(owner).getByText('Прямая связь запущена').waitFor();
+    stage('Ускоренная первая загрузка HTML через iroh-blobs');
+    await blobTransfer(a,b,open,actions,(await settings(a)).direct.url);
+    await owner.bringToFront();
     await nav(owner,'Через интернет');
     await stopThroughSettings(owner);
     const final=await settings(a);
@@ -318,5 +396,5 @@ async function transfer(guest,board,show){
     await browser?.close();await b?.stop();await a?.stop();
     await fs.rm(temp,{recursive:true,force:true});
   }
-  console.log('PASS',engine,'явное согласие владельца и гостя, четыре слова, повторный вход, очередь и независимая остановка iroh');
+  console.log('PASS',engine,'явное согласие, обычное приглашение, четыре слова, очередь, iroh-blobs и независимая остановка iroh');
 })().catch(reportFailure);

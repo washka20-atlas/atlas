@@ -29,6 +29,7 @@ from websockets.sync.client import connect
 MAX_BODY = 4 << 20
 MAX_JSON = MAX_BODY + (8 << 10)
 MAX_EVENT = 64 << 20
+MAX_SNAPSHOT = 128 << 20
 MAX_PRESENCE = 4 << 10
 PRESENCE_SECONDS = 15
 TIMEOUT = 10
@@ -112,9 +113,10 @@ def device(seed: bytes) -> str:
     return bytes(_key(seed).verify_key).hex()
 
 
-def words(project, invite, owner, member) -> str:
+def words(project, invite, owner, member, blobs=False) -> str:
     data = _hex(project) + _hex(invite) + _hex(owner, 64) + _hex(member, 64)
-    code = hashlib.sha256(b"atlas/words/1" + data).digest()
+    purpose = b"atlas/words/blobs/1" if blobs else b"atlas/words/1"
+    code = hashlib.sha256(purpose + data).digest()
     return " ".join(WORDS[i] for i in code[:4])
 
 
@@ -306,18 +308,23 @@ def _origin(url, pin):
         raise RelayError("invalid_url") from None
 
 
-def _invitation(url, project, invite, owner, role, pin):
+def _invitation(url, project, invite, owner, role, pin, blobs=False):
     _hex(project)
     _hex(invite)
     _hex(owner, 64)
     if not isinstance(role, str) or role not in ROLES:
         raise ValueError("Неизвестная роль в приглашении.")
-    return {"url": _origin(url, pin), "project": project, "invite": invite,
-            "owner": owner, "role": role, "pin": pin}
+    fields = {"url": _origin(url, pin), "project": project, "invite": invite,
+              "owner": owner, "role": role, "pin": pin}
+    if type(blobs) is not bool or (blobs and not url.startswith("iroh://")):
+        raise ValueError("Для ускоренной передачи выберите связь через интернет.")
+    if blobs:
+        fields["blobs"] = True
+    return fields
 
 
-def invite_link(url, project, invite, owner, role, pin="") -> str:
-    fields = _invitation(url, project, invite, owner, role, pin)
+def invite_link(url, project, invite, owner, role, pin="", blobs=False) -> str:
+    fields = _invitation(url, project, invite, owner, role, pin, blobs)
     return LINK + base64.urlsafe_b64encode(_encode(fields)).rstrip(b"=").decode("ascii")
 
 

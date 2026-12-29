@@ -5,7 +5,8 @@ use serde::{Deserialize, Deserializer, de::Error};
 use serde_json::json;
 use tokio::sync::watch;
 
-const REGIONS: [(&str, fn() -> RelayConfig); 4] = [
+type Region = (&'static str, fn() -> RelayConfig);
+const REGIONS: [Region; 4] = [
     ("eu", prod::default_eu_relay),
     ("use", prod::default_na_east_relay),
     ("usw", prod::default_na_west_relay),

@@ -75,6 +75,9 @@
 .atlas-connect .ac-mode .ap-internet-notice {margin-bottom:2px}
 .atlas-connect .ac-mode .ap-internet-notice strong {display:none}
 .atlas-connect .ac-mode .ac-note {margin:0}
+.atlas-connect .ac-blob-option {border-block:1px solid var(--line);padding-bottom:10px}
+.atlas-connect .ac-blob-option .ac-check {font-weight:550}
+.atlas-connect .ac-blob-option .ac-note {padding-left:27px;font-size:13px}
 .atlas-connect .ac-routes {display:flex;gap:12px;flex-wrap:wrap}
 .atlas-connect .ac-routes button {padding:5px 0;background:none;color:var(--accent);min-height:32px}
 .atlas-connect .ac-row select:has(option[value=internet]) {width:min(310px,58%)}

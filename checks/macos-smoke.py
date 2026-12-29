@@ -226,6 +226,7 @@ def smoke(app, dock, check_upgrade):
             upgrade_collaboration(contents, isolated, env, '0.4.4', '64521b83251ce4932636f1ff301d894d0decfaa8')
             upgrade_collaboration(contents, isolated, env, '0.4.5', '2c708dec9a4094189fd7fc8707f4744ed34a3da2')
             upgrade_collaboration(contents, isolated, env, '0.4.6', 'cf04189b9eb1df3f9f09b133c9c50c6a7657488d')
+            upgrade_collaboration(contents, isolated, env, '0.4.7', 'c9bf05e8b2c2da7cbf9f64288356718013375597')
         probe = build_probe(scratch, assets) if dock else None
         with host(contents, scratch, env) as origin:
             library = request(origin, "/index.html?library")

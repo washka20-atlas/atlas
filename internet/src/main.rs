@@ -25,6 +25,7 @@ use tokio::{
 };
 use zeroize::Zeroizing;
 
+mod blobs;
 mod relay;
 
 const ALPN: &[u8] = b"atlas/sync-tls/1";
@@ -68,14 +69,14 @@ fn hex_key<'de, D: Deserializer<'de>, K: FromStr>(input: D) -> Result<K, D::Erro
     value.parse().map_err(|_| D::Error::custom("invalid key"))
 }
 
-fn config() -> Option<Config> {
+fn config<T: serde::de::DeserializeOwned>(max: usize) -> Option<T> {
     let mut line = Zeroizing::new(Vec::new());
     io::stdin()
         .lock()
-        .take(1025)
+        .take(max as u64 + 1)
         .read_until(b'\n', &mut line)
         .ok()?;
-    if line.len() > 1024 || line.last() != Some(&b'\n') {
+    if line.len() > max || line.last() != Some(&b'\n') {
         return None;
     }
     serde_json::from_slice(&line).ok()
@@ -261,7 +262,9 @@ async fn guest(endpoint: &Endpoint, socket: TcpListener, peer: EndpointAddr) {
 }
 
 async fn run() -> bool {
-    let Some(config) = config() else { return false };
+    let Some(config) = config(1024) else {
+        return false;
+    };
     let (close, mut closing) = oneshot::channel();
     let (commands, updates) = watch::channel(RelayMap::empty());
     std::thread::spawn(move || {
@@ -295,7 +298,13 @@ async fn run() -> bool {
 
 #[tokio::main(worker_threads = 2)]
 async fn main() -> ExitCode {
-    if run().await {
+    let mut args = std::env::args_os().skip(1);
+    let success = match (args.next(), args.next()) {
+        (None, _) => run().await,
+        (Some(name), None) => blobs::run(name.to_str().unwrap_or_default()).await.is_ok(),
+        _ => false,
+    };
+    if success {
         ExitCode::SUCCESS
     } else {
         eprintln!("Atlas Internet unavailable");

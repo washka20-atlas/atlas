@@ -91,13 +91,15 @@ class Handler(BaseHTTPRequestHandler):
                 if self.command=='POST':
                     if self.headers.get_content_type()!='application/json':raise Problem(415,'Требуется JSON.')
                     length=int(self.headers.get('Content-Length','0'))
-                    if not 0<length<=MAX_BODY:raise Problem(413,'Неподходящий размер запроса.')
+                    limit=128 << 20 if path in ('/api/items','/api/drafts') else MAX_BODY
+                    if not 0<length<=limit:raise Problem(413,'Неподходящий размер запроса.')
                     raw=self.rfile.read(length)
                     # Navigating away can close the upload after a valid prefix.
                     if len(raw)!=length:
                         self.close_connection=True
                         return
                     obj=json.loads(raw)
+                    del raw
                     if not isinstance(obj,dict):raise Problem(400,'Требуется объект JSON.')
                 result=self.api(path,q,obj)
                 if self.command=='POST' and path in ('/api/variant','/api/review','/api/project','/api/items','/api/layouts','/api/notes','/api/library-meta'):

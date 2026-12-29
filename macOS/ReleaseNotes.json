@@ -1,12 +1,12 @@
 {
-  "version": "0.4.7",
-  "build": 13,
+  "version": "0.4.8",
+  "build": 14,
   "en": [
-    "If the project status check times out, Atlas reconnects to the owner sooner. Automatic mode can try other iroh relays while keeping queued changes. A manually selected region stays selected.",
-    "Diagnostics now distinguish a status timeout from an interrupted download. Update the Mac that shows Offline. No new invitation is needed."
+    "Test build. When inviting someone over the internet, try iroh-blobs for the first copy of a project. Both Macs need Atlas 0.4.8. Existing projects keep their original connection.",
+    "The first copy is compressed before encryption and resumes after interruptions. The recipient can check the transfer size and route."
   ],
   "ru": [
-    "Если при проверке проекта владелец не ответил вовремя, Атлас быстрее переподключается. В автоматическом режиме доступны другие шлюзы iroh. Очередь правок и ручной выбор региона сохраняются.",
-    "В диагностике теперь видно, когда истекло время проверки статуса проекта. Обновите Атлас на Mac, где видите Offline. Повторное приглашение не нужно."
+    "Тестовая сборка. В новом приглашении через интернет можно ускорить первую загрузку через iroh-blobs. На обоих Mac нужен Атлас 0.4.8. Существующие проекты работают по прежней схеме.",
+    "Атлас сжимает копию до шифрования и продолжает загрузку после обрыва. У получателя видны размер передачи и маршрут."
   ]
 }
