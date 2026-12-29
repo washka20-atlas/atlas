@@ -5,6 +5,7 @@ from pathlib import Path
 import ssl
 import sys
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 import unittest
@@ -95,6 +96,92 @@ class Recovery(unittest.TestCase):
         events=eventually(lambda:self.owner.call('state',board=board)['feed'],
                           lambda rows:any(e.get('text')==text for e in rows))
         self.assertEqual(sum(e.get('text')==text for e in events),1)
+
+    def test_unreachable_auto_relay_does_not_block_status_and_queue(self):
+        board=self.invite()
+        self.online(board)
+        sync=self.team.sync
+        sync.store.debug.set(True)
+        net=sync.internet
+        eventually(lambda:self.call('relay_status'),lambda r:r['target']=='eu' and not r['checking'])
+        net.apply_relay()
+        original=net.guests[self.url]
+        self.assertEqual(original.relay,'eu')
+        initial=eventually(lambda:self.status(board),lambda s:not s['queued'])['cursor']
+        connections=transport.Relay._connection
+        receive=transport._Incoming.recv
+        blocked=[]
+        queued=threading.Event()
+        def connection(client):
+            conn=connections(client)
+            send=conn.request
+            def request(method,path,*args,**kwargs):
+                if path=='/v1/status' and client.guest:
+                    # The automatic probe still ranks the unreachable route first.
+                    net.apply_relay()
+                    if client.guest.relay=='eu':
+                        blocked.append(client._port)
+                        raise TimeoutError()
+                    if not queued.wait(5):raise TimeoutError()
+                return send(method,path,*args,**kwargs)
+            conn.request=request
+            return conn
+        def changed(stream,timeout=None):
+            if not blocked:return '{"type":"changed"}'
+            return receive(stream,timeout)
+        with patch.object(transport.Relay,'_connection',connection), patch.object(transport._Incoming,'recv',changed):
+            eventually(lambda:self.status(board),lambda s:s['issue']=='timeout',timeout=4)
+            self.call('message',board=board,text='Queued while offline')
+            self.owner.call('message',board=board,text='New remote edit')
+            queued.set()
+            state=eventually(lambda:self.status(board),lambda s:s['connection']=='online' and
+                             s['cursor']>initial and not s['queued'],timeout=6)
+            self.assertEqual(state['state'],'active')
+            self.delivered_once(board,'Queued while offline')
+            rows=self.call('state',board=board)['feed']
+            self.assertEqual(sum(r.get('text')=='New remote edit' for r in rows),1)
+            self.assertIsNot(net.guests[self.url],original)
+            self.assertEqual(blocked,[original.port])
+            self.assertEqual(net.guests[self.url].relay,'auto')
+            self.assertEqual(self.call('relay_status')['choice'],'auto')
+            errors=[e for e in sync.store.debug.snapshot()['events'] if e.get('code')=='timeout']
+            self.assertTrue(errors)
+            self.assertTrue(all(e['action']=='status' and 'seq' not in e for e in errors),errors)
+            self.call('relay_select',choice='usw')
+            self.assertEqual(net.guests[self.url].relay,'usw')
+
+    def test_successful_pending_status_stops_route_replacement(self):
+        offer=self.owner.call('share',board=self.source,server=self.url,role='editor')
+        original=transport.Relay.call
+        net=self.team.sync.internet
+        attempts=[]
+        def once(client,action,**args):
+            if action=='status' and client.guest:
+                attempts.append(client._port)
+                if len(attempts)==1:
+                    error=transport.RelayError('timeout')
+                    error.sync_action='status'
+                    raise error
+            return original(client,action,**args)
+        with patch.object(transport.Relay,'call',once),patch.object(net,'renew',wraps=net.renew) as renew:
+            self.call('join',link=offer['link'],consent=True)
+            eventually(lambda:len(attempts),lambda count:count>=3)
+            self.assertEqual(self.status(offer['board'])['state'],'pending')
+            self.assertEqual(renew.call_count,1)
+
+    def test_renew_respects_explicit_region_and_rate_limit(self):
+        board=self.invite()
+        self.online(board)
+        net=self.team.sync.internet
+        self.call('relay_select',choice='eu')
+        first=net.guests[self.url]
+        self.assertTrue(net.renew(self.url,first))
+        _,replacement=net.route(self.url)
+        self.assertIsNot(first,replacement)
+        self.assertEqual(replacement.relay,'eu')
+        self.assertFalse(net.renew(self.url,replacement))
+        self.assertTrue(first.alive())
+        self.assertEqual(self.status(board)['connection'],'online')
 
     def test_certificate_error_keeps_route_and_disables_reconnect(self):
         board=self.invite()

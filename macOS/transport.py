@@ -555,7 +555,9 @@ class Relay:
                 _check_result(action, data, kwargs.get("after", 0))
                 return data
         except (OSError, http.client.HTTPException, ValueError) as exc:
-            raise _failure(exc) from None
+            error = _failure(exc)
+            error.sync_action = action
+            raise error from None
         finally:
             if session is None:
                 client.close()

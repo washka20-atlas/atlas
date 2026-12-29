@@ -692,7 +692,9 @@ class Sync:
                     failures=0
                     wait=.2
                 cursor=info['cursor']
-                if client and client.guest and (manual or failures>=2):
+                # A status timeout precedes any download. Don't wait for a second full timeout.
+                status_timeout=previous and previous[0]=='status' and previous[2]=='timeout'
+                if client and client.guest and (manual or failures>=2 or status_timeout):
                     if self.internet.renew(info['server'],client.guest,manual):
                         failures=0
                 client=self.client(info['server'])
@@ -700,11 +702,13 @@ class Sync:
                 ready=self.status_for(board,client,client.call('status',project=project))
                 if not ready:
                     failures=0
+                    previous,attempt=None,0
                     wait=.2
                     self.set_status(board,'waiting','')
                     if self.store.stopping.wait(.75):return
                     continue
                 self.connected(board,client,project)
+                previous,attempt=None,0
             except (ValueError,TypeError,KeyError,AttributeError,sqlite3.Error,OSError,IndexError,OverflowError) as exc:
                 if isinstance(exc,transport.RelayError) and exc.status in (401,403) and info and info['state']!='confirming':
                     self.store.debug.record('sync',getattr(exc,'sync_action','pull'),'failed',exc=exc,after=info['cursor'])

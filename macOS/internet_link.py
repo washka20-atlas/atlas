@@ -28,6 +28,7 @@ def port(value):
 class Link:
     def __init__(self, binary, config):
         self.active=''
+        self.failed_relay=''
         self.relay=config.get('relay','auto')
         self.process = subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.DEVNULL, env={'PATH': '/usr/bin:/bin'})
@@ -121,6 +122,9 @@ class Internet:
             name=self.gateways.target or 'auto'
             for link in self.links():
                 if not link:continue
+                # A successful local probe cannot confirm the route to this particular peer.
+                if self.gateways.choice=='auto' and link.failed_relay==name:continue
+                link.failed_relay=''
                 try:link.select_relay(name)
                 except (OSError,ValueError) as exc:
                     self.store.debug.record('relay','relay_switch',exc=exc,relay=name)
@@ -178,9 +182,12 @@ class Internet:
                 self._stop_host()
                 raise
 
-    def new_link(self,**params):
-        if not self.test:params['relay']=self.gateways.target or 'auto'
-        return Link(self.binary,dict(test=self.test,**params))
+    def new_link(self,*,recovering=False,**params):
+        target=self.gateways.target
+        failed=target if recovering and self.gateways.choice=='auto' else ''
+        link=Link(self.binary,dict(test=self.test,relay='auto' if failed else target or 'auto',**params))
+        link.failed_relay=failed
+        return link
 
     def route(self, url):
         with self.lock:
@@ -198,7 +205,7 @@ class Internet:
                 config = dict(mode='guest', peer=target.hostname)
                 if self.test:
                     config['test_port'] = port(int(os.environ.get('ATLAS_INTERNET_TEST_PORT', '0')))
-                self.guests[url] = self.new_link(**config)
+                self.guests[url] = self.new_link(recovering=current is None and url in self.last_reset,**config)
             return self.guests[url].port, self.guests[url]
 
     def renew(self, url, expected, manual=False):

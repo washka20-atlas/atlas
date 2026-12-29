@@ -1,12 +1,12 @@
 {
-  "version": "0.4.6",
-  "build": 12,
+  "version": "0.4.7",
+  "build": 13,
   "en": [
-    "Switching between screens on large boards no longer keeps extra copies of project files alive while Atlas checks screen revisions.",
-    "Opening settings and switching views reuses project titles for unchanged boards. The selected screens get priority when Atlas checks votes."
+    "If the project status check times out, Atlas reconnects to the owner sooner. Automatic mode can try other iroh relays while keeping queued changes. A manually selected region stays selected.",
+    "Diagnostics now distinguish a status timeout from an interrupted download. Update the Mac that shows Offline. No new invitation is needed."
   ],
   "ru": [
-    "При переключении экранов на больших досках Атлас освобождает копии файлов сразу после проверки версий.",
-    "Настройки и разделы проекта открываются без повторного разбора неизменённых досок. При проверке голосов Атлас сначала обрабатывает выбранные экраны."
+    "Если при проверке проекта владелец не ответил вовремя, Атлас быстрее переподключается. В автоматическом режиме доступны другие шлюзы iroh. Очередь правок и ручной выбор региона сохраняются.",
+    "В диагностике теперь видно, когда истекло время проверки статуса проекта. Обновите Атлас на Mac, где видите Offline. Повторное приглашение не нужно."
   ]
 }
