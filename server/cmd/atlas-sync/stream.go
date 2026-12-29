@@ -22,6 +22,7 @@ const (
 
 type client struct {
 	device, project string
+	delivery        bool
 	queue           chan []byte
 	cancel          context.CancelFunc
 }
@@ -50,7 +51,7 @@ func (s *relay) subscribe(peer *client, hash string) error {
 	return nil
 }
 
-func (s *relay) stream(w http.ResponseWriter, r *http.Request, hash string) {
+func (s *relay) stream(w http.ResponseWriter, r *http.Request, hash string, delivery bool) {
 	if r.Method != http.MethodGet {
 		respond(w, nil, wrongMethod)
 		return
@@ -62,7 +63,7 @@ func (s *relay) stream(w http.ResponseWriter, r *http.Request, hash string) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	peer := &client{project: id, queue: make(chan []byte, streamQueue), cancel: cancel}
+	peer := &client{project: id, delivery: delivery, queue: make(chan []byte, streamQueue), cancel: cancel}
 	if err := s.subscribe(peer, hash); err != nil {
 		respond(w, nil, err)
 		return
@@ -117,7 +118,7 @@ func (s *relay) publish(c *operation) {
 			peer.cancel()
 			continue
 		}
-		if ephemeral && peer.device == c.actor {
+		if ephemeral && (peer.device == c.actor || (c.delivery && !peer.delivery)) {
 			continue
 		}
 		select {

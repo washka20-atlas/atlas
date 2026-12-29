@@ -1,17 +1,22 @@
 /* Element comments in the desktop app and its local browser view. */
 (() => {
   const button = byId('bridgeAction');
-  if (!button || new URLSearchParams(location.search).has('library')) return;
+  const query = new URLSearchParams(location.search);
+  if (!button || (query.has('library') && !query.get('item'))) return;
+  let discussionsEnabled=window.atlasServices?.discussions!==false,toolsEnabled=window.atlasServices?.tools!==false;
+  if(!toolsEnabled)button.hidden=byId('bridgeMenu').hidden=true;
+
   let board = '', selected = '', notes = [], picking = false, draft = null, serial = 0;
   let activeRequest = 0, discussion = false, hintID;
   const trigger = el('button','action','Комментарии');
   trigger.id = 'reviewButton';
-  byId('add').before(trigger);
+  if(discussionsEnabled)byId('add').before(trigger);
   const panel = el('dialog'), editor = el('dialog');
   panel.className = editor.className = 'review-dialog';
   panel.innerHTML = '<h2>Комментарии</h2><div class="review-list"></div><footer><button type="button">Закрыть</button><button class="action primary" type="button">Добавить комментарий</button></footer>';
   editor.innerHTML = '<form><h2>Комментарий к элементу</h2><p></p><label>Что поправить?<textarea required maxlength="4000" rows="4"></textarea></label><small role="alert"></small><footer><button type="button">Отмена</button><button class="action primary" type="submit">Сохранить комментарий</button></footer></form>';
-  document.body.append(panel, editor);
+  panel.dataset.atlasRequires=editor.dataset.atlasRequires='discussions';
+  document.body.append(panel,editor);
   for (const [i, dialog] of [panel,editor].entries()) {
     const heading=dialog.querySelector('h2');
     heading.id='review-title-'+i;dialog.setAttribute('aria-labelledby',heading.id);
@@ -21,6 +26,8 @@
   const list = panel.querySelector('.review-list');
 
   async function api(id, body) {
+    if(window.atlasPagePaused||(['bind','unbind','select_screen'].includes(body?.action)?!toolsEnabled:body&&!discussionsEnabled))
+      throw Error('Плагин выключен на этом Mac.');
     const headers = {'X-Atlas-Client':'1'};
     const options = {headers,cache:'no-store'};
     if(body){headers['Content-Type']='application/json';options.method='POST';options.body=JSON.stringify(body);}
@@ -31,6 +38,7 @@
   }
   const info = () => ({id:currentCatalogKey(),title:displayBoardName(),path:location.pathname+location.search,screen_id:activeId||''});
   function bridgeLabel(){
+    if(!toolsEnabled)return;
     if(currentCatalogKey()?.startsWith('shared-')){
       button.hidden=true;byId('bridgeMenu').hidden=true;return;
     }
@@ -56,6 +64,7 @@
   const resolved=el('button'),configure=el('button','','Оформление веток');
   const create=el('button','action primary','Добавить комментарий');
   const legacy=panel.querySelector('button.primary');
+  legacy.hidden=!toolsEnabled;
   legacy.className='review-legacy';legacy.textContent='Замечание для MCP';
   prefs.append(resolved,configure);
   list.before(prefs,threads);panel.querySelector('footer').append(create);
@@ -118,6 +127,7 @@
   function apply(result) {
     if(result.board_id!==currentCatalogKey())return;
     ++activeRequest;selected=result.selected?.id||'';
+    if(!discussionsEnabled){bridgeLabel();return;}
     notes=result.comments;
     bridgeLabel();
     caption();
@@ -179,7 +189,7 @@
         history.onclick=guarded(async()=>{panel.close();await showVersions(comparisonReturn.back);});
         log.append(history);row.append(log);
       }
-      if(note.status==='review'){
+      if(window.atlasServices?.tasks!==false&&note.status==='review'){
         const accept=el('button','','Принять'),revise=el('button','','Вернуть в работу');
         accept.disabled=['changed','missing'].includes(note.proposal_state);
         const decide=async(status,reason='')=>{await api(currentCatalogKey(),{...info(),action:'decide',note_id:note.id,revision:note.revision,status,reason});await refresh();};
@@ -221,7 +231,7 @@
     }
   }
   async function refresh(onlyChanges=false){
-    if(!data || !currentCatalogKey())return;
+    if(window.atlasPagePaused||!discussionsEnabled&&!toolsEnabled||!data||!currentCatalogKey())return;
     const id=currentCatalogKey(),request=++activeRequest;
     if(board!==id){mode(false);editor.close();panel.close();notes=[];board=id;}
     try {const result=await api(id);if(request===activeRequest && (onlyChanges!==true || selected!==(result.selected?.id||'') || JSON.stringify(notes)!==JSON.stringify(result.comments)))apply(result);}
@@ -234,6 +244,7 @@
   panel.querySelector('footer button').onclick=()=>panel.close();
   legacy.onclick=()=>{panel.close();mode(true);tell('Нажмите на элемент внутри экрана. Esc — отменить.');};
   button.onclick=guarded(async()=>{
+    if(!toolsEnabled||window.atlasPagePaused)return;
     const current=info(),disconnect=selected===current.id;
     button.disabled=true;
     try{
@@ -331,6 +342,7 @@
     });
   }
   stage.addEventListener('click',async e=>{
+    if(!discussionsEnabled||window.atlasPagePaused)return;
     if(!picking||!e.target.closest('.viewport'))return;
     e.stopImmediatePropagation();e.preventDefault();
     const s=records.get(e.target.closest('.card').dataset.id),frame=s.live||s.frame;
@@ -360,13 +372,36 @@
   },true);
   let selectionQueue=Promise.resolve();
   function selection(){
+    if(!toolsEnabled)return;
     const current=info();
     if(current.id && current.id===selected)
       selectionQueue=selectionQueue.catch(()=>{}).then(()=>api(current.id,{...current,action:'select_screen'})).catch(report);
   }
   window.atlasReview={markerLayer,discussions,refresh,bridgeLabel,selection,discussPoint,openList,cancelPick:()=>{if(picking)mode(false);},find:(frame,n)=>queryLive(frame,{atlasReview:'find',selector:n.selector,label:n.label}),liveScript:';(()=>{'+reviewLabel.toString()+';('+liveListener.toString()+')('+locate.toString()+','+flash.toString()+');})();'};
-  setInterval(()=>{if(panel.open && !panel.querySelector('form') && !document.hidden)refresh(true);},1500);
+  let timer,activeFeatures;
+  function reconcile(){
+    const key=[window.atlasServices?.discussions,window.atlasServices?.tasks,window.atlasServices?.tools,window.atlasPagePaused].join(',');
+    if(key===activeFeatures)return;
+    activeFeatures=key;
+    ++activeRequest;
+    discussionsEnabled=window.atlasServices?.discussions!==false;
+    toolsEnabled=window.atlasServices?.tools!==false;
+    const visible=discussionsEnabled&&!window.atlasPagePaused;
+    if(!visible){
+      if(picking)mode(false);
+      trigger.remove();stamp='';
+      world.querySelectorAll('.review-pin').forEach(n=>n.remove());
+    }else if(!trigger.isConnected)byId('add').before(trigger);
+    legacy.hidden=!toolsEnabled;
+    if(!toolsEnabled)button.hidden=byId('bridgeMenu').hidden=true;
+    else bridgeLabel();
+    clearInterval(timer);
+    if(visible)timer=setInterval(()=>{if(panel.open&&!panel.querySelector('form')&&!document.hidden)refresh(true);},1500);
+    if(!window.atlasPagePaused&&!panel.querySelector('form'))refresh();
+  }
+  addEventListener('atlas-services-changed',reconcile);
+  addEventListener('atlas-page-paused',reconcile);
   window.addEventListener('focus',()=>{if(!panel.querySelector('form'))refresh(true);});
   document.addEventListener('visibilitychange',()=>{if(!document.hidden && !panel.querySelector('form'))refresh(true);});
-  refresh();
+  reconcile();
 })();

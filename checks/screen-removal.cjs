@@ -31,7 +31,17 @@ const engines=require(process.env.ATLAS_PLAYWRIGHT||'playwright');
    const rect=await iframe.boundingBox();await p.mouse.click(rect.x+rect.width*.8,rect.y+rect.height*.8,{button:'right'});
    await p.getByRole('menuitem',{name:'Удалить с холста'}).waitFor();p.once('dialog',d=>d.dismiss());
    await p.getByRole('menuitem',{name:'Удалить с холста'}).click();await iframe.waitFor();
+   if(route.includes('workspace')){
+     const field=byId.frameLocator('iframe.live-frame').getByLabel('Поле');
+     await field.fill('Оставить до подтверждения записи');
+     const original=await field.elementHandle();
+     await p.route('**/api/variant',r=>r.fulfill({status:409,json:{error:'Не удалось записать список экранов.'}}),{times:1});
+     await byId.locator('.more-screen').click();p.once('dialog',d=>d.accept());await p.locator('#removeScreen').click();
+     await p.getByText('Не удалось записать список экранов.',{exact:true}).waitFor();
+     assert.ok(await original.evaluate(n=>n.isConnected&&n.value==='Оставить до подтверждения записи'));
+   }
    await byId.locator('.more-screen').click();p.once('dialog',d=>d.accept());await p.getByRole('menuitem',{name:'Удалить с холста'}).click();await byId.waitFor({state:'detached'});
+   if(route.includes('workspace'))assert.equal(await fs.readFile(path.join(work,'incoming','one.html'),'utf8'),html);
    const downloaded=p.waitForEvent('download');await p.locator('.menu summary').click();await p.locator('#export').click();
    const download=await downloaded,dest=path.join(tmp,'public.html');await download.saveAs(dest);
    const raw=await fs.readFile(dest,'utf8'),seed=JSON.parse(raw.match(/<script id="seed" type="application\/json">(.*?)<\/script>/s)[1]);

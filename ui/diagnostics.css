@@ -6,12 +6,14 @@
 .atlas-preferences .ap-relays button[aria-disabled=true] {opacity:.65;cursor:default}
 .atlas-preferences .ap-relay-auto {padding:12px 0}
 .atlas-preferences .ap-relay-auto small {display:block;margin-left:26px;max-width:72ch}
-.atlas-preferences .ap-relays label {display:flex;align-items:center;gap:9px;min-height:36px;font-weight:550;cursor:pointer}
-.atlas-preferences .ap-relays label:has(:checked) {color:var(--accent)}
+.atlas-preferences .ap-relays label:not(.ap-row) {display:flex;align-items:center;gap:9px;min-height:36px;font-weight:550;cursor:pointer}
+.atlas-preferences .ap-relays label:not(.ap-row):has(:checked) {color:var(--accent)}
+.atlas-preferences .ap-relays .ap-udp-warning {margin:0 0 12px;color:var(--ap-danger)}
+.atlas-preferences .ap-relays .ap-row:has([role=switch]) .ap-copy {flex:1}
 .atlas-preferences .ap-relays table {width:100%;border-collapse:collapse;font-size:14px;line-height:19px}
 .atlas-preferences .ap-relays :is(th,td) {padding:4px 0;text-align:right;border-bottom:1px solid var(--line)}
 .atlas-preferences .ap-relays th:first-child {text-align:left}
-.atlas-preferences .ap-relays th:not(:first-child) {width:19%}
+.atlas-preferences .ap-relays th:not(:first-child) {width:16%}
 .atlas-preferences .ap-relays thead th {color:var(--muted);font-size:13px;font-weight:500;vertical-align:bottom;padding-bottom:8px}
 .atlas-preferences .ap-relays tbody tr:has(:checked) {background:var(--tint)}
 .atlas-preferences .ap-relays tbody tr:hover {background:var(--hover)}
@@ -42,14 +44,18 @@
   .atlas-preferences :is(.ap-journal,.ap-relays) .ap-list-heading h3 {flex-basis:100%}
   .atlas-preferences .ap-relays .ap-list-heading small {margin-right:auto}
   .atlas-preferences .ap-journal .ap-list-heading select {flex:1}
-  .atlas-preferences .ap-relays th:not(:first-child) {width:20%}
+  .atlas-preferences .ap-relays th:not(:first-child) {width:17%}
   .atlas-preferences .ap-relays :is(th,td):last-child {padding-right:0}
   .atlas-preferences .ap-event summary {grid-template-columns:auto minmax(0,1fr) 12px;gap:3px 12px}
   .atlas-preferences .ap-event-copy {grid-column:1/3}
   .atlas-preferences .ap-event summary::after {grid-column:3;grid-row:1/3}
 }
+@media (max-width:440px) {
+  .atlas-preferences .ap-relays table,.atlas-preferences .ap-relays thead th {font-size:12px}
+  .atlas-preferences .ap-relays label:not(.ap-row) {gap:5px}
+  .atlas-preferences .ap-relays :is(th,td) {padding-left:3px}
+  .atlas-preferences .ap-relays th:not(:first-child) {width:18%}
+}
 @media (max-width:380px) {
-  .atlas-preferences .ap-relays table {font-size:13px}
-  .atlas-preferences .ap-relays th:not(:first-child) {width:21%}
   .atlas-preferences .ap-journal .ap-list-heading select {flex-basis:100%}
 }

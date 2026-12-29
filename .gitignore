@@ -32,3 +32,4 @@ node_modules/
 !.github/workflows/
 
 /internet/target/
+/core/target/

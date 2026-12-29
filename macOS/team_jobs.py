@@ -136,7 +136,10 @@ def attachment(value):
     return dict(name=name,text=body)
 
 
-def context_for(db,root,board,thread,anchor,paths='',neighbors=False,file=None,*,replace=False,initial=None):
+def context_for(db,root,board,thread,anchor,paths='',neighbors=False,file=None,*,replace=False,initial=None,discussions=True):
+    if not discussions:
+        require(not thread,'Обсуждения выключены на этом Mac.')
+        initial=[]
     history=initial if initial is not None else db.execute("""SELECT json_extract(CAST(body AS TEXT),'$.text') FROM team_feed
               WHERE board=? AND kind IN ('message','clarification','ask','answer','consensus')
               AND (id=? OR coalesce(json_extract(CAST(body AS TEXT),'$.thread'),'')=?)
@@ -163,8 +166,9 @@ def context_for(db,root,board,thread,anchor,paths='',neighbors=False,file=None,*
             source=snap['package']['files'][screen['file']]
             result['screens'].append(dict(id=sid,title=screen.get('title',sid),html=source,
                                           sha256=variants.digest(source),version=projects.visual_key(snap['package'],screen)))
-        result['comments']=[{'label':item['label'],'text':item['text']} for item in snap['comments']
-                            if item.get('screen_id') in ids][-20:]
+        if discussions:
+            result['comments']=[{'label':item['label'],'text':item['text']} for item in snap['comments']
+                                if item.get('screen_id') in ids][-20:]
     if file is not None:result['attachment']=attachment(file)
     require(len(packed(result))<2<<20,'Слишком много данных для запроса. Выберите меньше экранов.')
     return result
@@ -172,57 +176,86 @@ def context_for(db,root,board,thread,anchor,paths='',neighbors=False,file=None,*
 
 class Jobs:
     ACTIONS={'live','restore_inplace','task_detail','task_decisions','ask','preview','clarify','opinions','approve','decline','cancel','retry','result','tool_issue','tool_revoke'}
-    def __init__(self,team):
+    def __init__(self,team,*,recover=True):
         self.team=team
         self.store=team.store
         self.pending={}
         self.drafts={}
         self.request_frames={}
         self.lock=threading.Lock()
-        self.stopped=self.store.stopping
+        self.stopped=threading.Event()
+        self.thread=None
+        self.unreported=False
+        if not recover:return
         with self.store.db() as db:
-            db.executescript("""
-            CREATE TABLE IF NOT EXISTS team_jobs(
-                board TEXT,id TEXT,request TEXT,actor TEXT,executor TEXT,model TEXT,label TEXT,
-                task TEXT,phase TEXT,screen TEXT,title TEXT,state TEXT,step TEXT,updated INTEGER,
-                output TEXT DEFAULT '',grant TEXT DEFAULT '',expires INTEGER, PRIMARY KEY(board,id));
-            CREATE INDEX IF NOT EXISTS job_request ON team_jobs(board,request);
-            CREATE INDEX IF NOT EXISTS job_consensus ON team_feed(board,
-                json_extract(CAST(body AS TEXT),'$.request')) WHERE kind='consensus';
-            CREATE TABLE IF NOT EXISTS team_usage(model TEXT,day TEXT,runs INTEGER,chars INTEGER,
-                PRIMARY KEY(model,day));
-            CREATE TABLE IF NOT EXISTS team_auto(board TEXT,thread TEXT,due INTEGER,item TEXT,PRIMARY KEY(board,thread));
-            CREATE TABLE IF NOT EXISTS team_keys(hash TEXT PRIMARY KEY,board TEXT,job TEXT,expires INTEGER,access TEXT);
-            """)
             db.execute("""UPDATE team_jobs SET state='interrupted',step='Запуск прерван. Проверьте результат перед повтором.'
                         WHERE state IN ('running','reserved') AND executor IN (SELECT json_extract(body,'$') FROM team_local
                         WHERE k='local-id')""")
             db.execute("""UPDATE team_jobs SET state='interrupted',step='Запуск прерван. Проверьте результат перед повтором.'
                         WHERE state IN ('running','reserved') AND board IN (SELECT board FROM team_rooms r WHERE r.peer!=team_jobs.executor)""")
 
-    def start(self):
+    @property
+    def running(self):
+        return bool(self.thread and self.thread.is_alive() and not self.stopped.is_set())
+
+    def report_interrupted(self):
+        self.unreported=True
+        retry=False
         with self.store.db() as db:
-            restored=db.execute("SELECT * FROM team_jobs WHERE state='interrupted' AND grant!='reported'").fetchall()
+            restored=db.execute("""SELECT j.* FROM team_jobs j JOIN team_rooms r ON r.board=j.board
+                WHERE j.state='interrupted' AND j.grant!='reported' AND r.state='active' AND r.peer!=j.executor""").fetchall()
             for row in restored:
                 job=dict(row)
-                info=room(db,job['board'])
-                if not info or info['state']!='active' or job['executor']==info['peer']:continue
+                db.execute('SAVEPOINT interruption')
                 try:
                     self.status(db,job,'interrupted',job['step'])
                     db.execute("UPDATE team_jobs SET grant='reported' WHERE board=? AND id=?",(job['board'],job['id']))
-                except ValueError:continue
-        threading.Thread(target=self.worker,daemon=True,name='atlas-jobs').start()
+                    self.store.notify()
+                except (ValueError,OSError):
+                    # A locked vault can fail after the local feed insert. Retry the whole event.
+                    db.execute('ROLLBACK TO interruption')
+                    retry=True
+                finally:db.execute('RELEASE interruption')
+        self.unreported=retry
+
+    def start(self):
+        self.thread=threading.Thread(target=self.worker,daemon=True,name='atlas-jobs')
+        self.thread.start()
 
     def close(self):
         self.stopped.set()
         with self.lock:
             for stop in self.pending.values():stop.set()
             self.drafts.clear()
+        with self.store.changed:self.store.changed.notify_all()
+
+    def affected(self,db,disabled):
+        if not disabled.intersection({'assistants','tasks','tools','team','discussions'}):return
+        for row in db.execute("""SELECT j.* FROM team_jobs j LEFT JOIN team_rooms r ON r.board=j.board
+                WHERE j.state IN ('running','reserved') AND (r.peer IS NULL OR r.peer!=j.executor)"""):
+            if ('tasks' in disabled or 'assistants' in disabled and row['task']!='tool'
+                    or 'tools' in disabled and row['task'] in ('code','tool')
+                    or 'team' in disabled and row['board'].startswith(PREFIX)):
+                yield row
+            elif 'discussions' in disabled:
+                request=by_event(db,row['board'],row['request'])
+                if request.get('thread') or any(request['context'].get(k) for k in ('comments','messages')):
+                    yield row
+
+    def interrupt(self,db,disabled):
+        for row in list(self.affected(db,disabled)):
+            with self.lock:
+                if stop:=self.pending.get(row['id']):stop.set()
+                self.drafts.pop((row['board'],row['id']),None)
+            db.execute("""UPDATE team_jobs SET state='interrupted',step=?,updated=?
+                          WHERE board=? AND id=?""",('Плагин выключен. Проверьте результат перед повтором.',
+                                                     now(),row['board'],row['id']))
 
     def choices(self,db,board):
         mine=[dict(id=m['id'],name=m['name'],model=m['model'],kind=m['kind'],remote=False,
                    external=cloud(m),actions=team_settings.capabilities(team_settings.policy(db,board,m['id'])))
               for m in local(db,'models',{}).values()]
+        if not self.team.enabled('team'):return mine
         return mine+[{**m,'remote':True} for m in team_settings.remote_models(db,board)]
 
     def validate_models(self,db,board,mode,models):
@@ -333,9 +366,12 @@ class Jobs:
         models=self.validate_models(db,board,mode,args['models'])
         task=args.get('task','reply')
         require(task in ('reply','variant','code'),'Неверный тип задания.')
+        if task=='code':require(self.team.enabled('tools'),'Инструменты выключены на этом Mac.')
         require(task=='reply' or mode!='consensus','Согласование доступно для вопроса.')
+        discussions=self.team.enabled('discussions')
+        require(discussions or not (args.get('thread') or args.get('note')),'Обсуждения выключены на этом Mac.')
         anchor,thread,note=self.team.discussion(db,board,args)
-        root=args.get('root') is True and not thread and not note
+        root=discussions and args.get('root') is True and not thread and not note
         placement=args.get('placement','beside')
         reviewer=args.get('reviewer') is True
         require(placement=='beside' or (task=='variant' and placement=='inplace'),'Неверный тип задания.')
@@ -358,7 +394,7 @@ class Jobs:
         # A new pin has no prior thread. Never substitute recent unrelated board conversations.
         initial=[] if root else [(note['text'],)] if note and not thread else None
         context=context_for(db,self.team.root,board,thread,anchor,neighbors=extra,file=file,
-                            replace=placement=='inplace',initial=initial)
+                            replace=placement=='inplace',initial=initial,discussions=discussions)
         me=self.store.actor(db,board)
         targets=[dict(id=m['id'],name=m['name'],executor=info['peer'] if m['remote'] else me) for m in models]
         raw=text(args.get('text'),12000)
@@ -435,6 +471,7 @@ class Jobs:
         job.update(state=state,step=step,updated=at)
 
     def schedule(self,db,board,message):
+        if not self.store.assistants or not self.team.enabled('discussions'):return
         thread=message.get('thread') or message['id']
         config=local(db,'auto:'+board+':'+thread,{})
         if config.get('enabled') and config['limit']>0:
@@ -443,6 +480,7 @@ class Jobs:
 
     def auto(self,db):
         for board,thread,_,item in db.execute('SELECT * FROM team_auto WHERE due<=?',(now(),)).fetchall():
+            if room(db,board) and self.team.sync.connection(board)[0]!='online':continue
             db.execute('DELETE FROM team_auto WHERE board=? AND thread=?',(board,thread))
             key='auto:'+board+':'+thread
             config=local(db,key,{})
@@ -574,6 +612,7 @@ class Jobs:
                 require(own or (action=='cancel' and job['actor']==self.store.actor(db,board)),
                         'Задание выполняется на другом Mac.')
                 if action=='retry':
+                    require(args.get('confirm') is True,'Подтвердите новый запрос и возможные расходы.')
                     require(job['task']!='tool','Создайте новое задание для внешнего инструмента.')
                     require(job['state'] in ('expired','cancelled','failed','interrupted','declined'),'Задание ещё активно.')
                     request=by_event(db,board,job['request'])
@@ -640,6 +679,7 @@ class Jobs:
 
     def permission(self,db,job):
         board=job['board']
+        if job['task']=='code':require(self.team.enabled('tools'),'Инструменты выключены на этом Mac.')
         may_edit(db,board)
         cfg=model_for(db,job['model'])
         policy=team_settings.policy(db,board,job['model'])
@@ -685,7 +725,8 @@ class Jobs:
             serial=self.store.serial
             try:
                 with self.store.db() as db:
-                    self.auto(db)
+                    if self.stopped.is_set():return
+                    if self.team.enabled('discussions'):self.auto(db)
                     self.expire_waits(db)
                     expired=db.execute('SELECT j.* FROM team_keys k JOIN team_jobs j ON j.board=k.board AND j.id=k.job WHERE k.expires<=?',(now(),)).fetchall()
                     for row in expired:
@@ -706,6 +747,14 @@ class Jobs:
                 self.store.changed.wait_for(lambda:self.stopped.is_set() or self.store.serial!=serial,1.0)
 
     def consider(self,db,job):
+        if self.stopped.is_set() or not self.store.assistants:return
+        if job['task']=='code' and not self.team.enabled('tools'):return
+        # A peer's cancellation may still be waiting for the first pull after restart.
+        if job['actor']!=job['executor'] and (not self.team.enabled('team')
+                or self.team.sync.connection(job['board'])[0]!='online'):return
+        if not self.team.enabled('discussions'):
+            request=by_event(db,job['board'],job['request'])
+            if request.get('thread') or any(request['context'].get(k) for k in ('comments','messages')):return
         try:may_edit(db,job['board'])
         except ValueError:
             self.stop_board(db,job['board'],False)
@@ -733,7 +782,7 @@ class Jobs:
                 info=room(db,job['board'])
                 if info and self.team.sync.status.get(job['board'],('',))[0]!='online':return
             with self.lock:
-                if job['id'] in self.pending or len(self.pending)>=4:return
+                if self.stopped.is_set() or job['id'] in self.pending or len(self.pending)>=4:return
                 stop=threading.Event()
                 self.pending[job['id']]=stop
             db.execute("UPDATE team_jobs SET state='reserved' WHERE board=? AND id=?",(job['board'],job['id']))

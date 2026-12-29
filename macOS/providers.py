@@ -533,7 +533,7 @@ def _process(args, env, work, payload, deadline, cancel, *, exits=(0,), kind=Non
     return data.decode("utf-8")
 
 
-def claude_login(config):
+def claude_login(config, cancel=None):
     cfg = validate(config)
     _require(cfg["kind"] == "claude", "Неизвестный тип подключения.")
     try:
@@ -541,7 +541,7 @@ def claude_login(config):
             work = Path(directory).resolve()
             prefix, env = _sandbox(_binary(cfg), "claude", work, True, offline=True)
             data = _process([*prefix, "--safe-mode", "auth", "status", "--json"], env, work, b"",
-                            time.monotonic() + 12, threading.Event(), exits=(0, 1))
+                            time.monotonic() + 12, cancel or threading.Event(), exits=(0, 1))
             status = json.loads(data)
             # Never forward an e-mail, organization, or other account metadata.
             if isinstance(status, dict) and type(status.get("loggedIn")) is bool:
@@ -695,8 +695,8 @@ def _invoke(config, secret, prompt, cancel, on_step, on_html=None):
         raise _Failure("Не удалось выполнить запрос. Проверьте подключение и формат ответа.") from None
 
 
-def check(config, secret):
-    return _invoke(config, secret, None, threading.Event(), lambda message: None)
+def check(config, secret, cancel=None):
+    return _invoke(config, secret, None, cancel or threading.Event(), lambda message: None)
 
 
 def ask(config, secret, prompt, cancel, on_step, *, on_html=None):

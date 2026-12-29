@@ -1,0 +1,1 @@
+{"manifest":{"id":"atlas.assistants","name":"Ассистенты","version":"0.1.0","api":1,"dataVersion":1,"panel":"service","permissions":["assistants.use"],"dependencies":[],"commands":[]},"js":"","css":""}

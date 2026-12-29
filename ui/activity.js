@@ -4,9 +4,7 @@
 window.createCanvasActivity=function(ui,{layer,options,tool,open,thread,previewChange,followChange}){
   const {raw,button,current}=ui,scope=window.atlasScope,t=window.atlasLanguage.t;
   const roster=el('div','live-roster'),dock=el('div','live-dock');
-  const history=tool('history','История версий',()=>showVersions());
-  history.classList.add('live-history');
-  options.querySelector('.ws-theme').before(roster,history);
+  options.querySelector('.live-history').before(roster);
   layer.append(dock);
   const preview=el('section','live-preview'),screen=el('div','live-render'),top=el('div','live-preview-title');
   const pause=button('Пауза просмотра',()=>{
@@ -23,8 +21,8 @@ window.createCanvasActivity=function(ui,{layer,options,tool,open,thread,previewC
   let state,canvas=false,table=new Map(),following='',dismissed='',rosterStamp='',dockStamp='';
   let watching='',token=0,timer,frame,revision=0,paused=false;
   const job=id=>state.jobs.find(j=>j.id===id);
-  const available=()=>canvas&&!document.hidden&&!playerId&&scope.available(state?.room||state);
-  const active=()=>state?.activity||[];
+  const available=()=>!window.atlasPagePaused&&scope.services.discussions&&canvas&&!document.hidden&&!playerId&&scope.available(state?.room||state);
+  const active=()=>scope.services.ask?state?.activity||[]:[];
   const valid=a=>a&&a.anchor?.id&&table.get(a.anchor.id)?.version===a.anchor.version;
   const liveFor=id=>active().find(a=>a.job===id&&valid(a));
   const color=id=>state.models.map(m=>m.id).sort().indexOf(id)%2===0?'ember':'iris';
@@ -36,11 +34,11 @@ window.createCanvasActivity=function(ui,{layer,options,tool,open,thread,previewC
   function showRoster(){
     const room=state.room;
     const ids=active().map(a=>job(a.job)?.model);
-    const helpers=state.models.slice().sort((a,b)=>Number(ids.includes(b.id))-Number(ids.includes(a.id)));
-    const key=JSON.stringify([helpers,room?.peer_name,room?.peer,room?.state,!!room?.presence,ids,following,document.documentElement.lang]);
+    const helpers=(scope.services.ask?state.models:[]).slice().sort((a,b)=>Number(ids.includes(b.id))-Number(ids.includes(a.id)));
+    const key=JSON.stringify([scope.services.team,helpers,room?.peer_name,room?.peer,room?.state,!!room?.presence,ids,following,document.documentElement.lang]);
     if(key===rosterStamp)return;
     const entries=[];
-    if(room?.peer&&room.state==='active'){
+    if(scope.services.team&&room?.peer&&room.state==='active'){
       const name=room.peer_name&&room.peer_name!=='Этот Mac'?room.peer_name:t('Коллега');
       const b=button('',()=>ui.open('status',{id:current()}));
       b.title=name+' · '+t('Общий проект');b.setAttribute('aria-label',b.title);
@@ -186,6 +184,18 @@ window.createCanvasActivity=function(ui,{layer,options,tool,open,thread,previewC
     clear();
     if(next){watching=next;poll(token);}
   }
+  function suspend(value){
+    roster.hidden=value;
+    if(value){
+      ++token;clearTimeout(timer);
+      for(const marker of cursors.values())marker.remove();
+      cursors.clear();
+    }else{
+      const before=watching;
+      sync();
+      if(before&&before===watching&&!paused){clearTimeout(timer);poll(++token);}
+    }
+  }
   function mode(value){
     canvas=value;
     if(!value){following='';dismissed='';}
@@ -193,7 +203,7 @@ window.createCanvasActivity=function(ui,{layer,options,tool,open,thread,previewC
   }
   document.addEventListener('visibilitychange',sync);
   addEventListener('pagehide',clear);
-  return {mode,list,badge,color,sync,screenIds:()=>active().map(a=>a.anchor?.id).filter(Boolean),
+  return {suspend,mode,list,badge,color,sync,screenIds:()=>active().map(a=>a.anchor?.id).filter(Boolean),
     ballots(next){table=next;sync();},update(next){state=next;sync();},following:()=>following,
     reset(){following='';dismissed='';clear();},hasPreview:()=>!preview.hidden};
 };

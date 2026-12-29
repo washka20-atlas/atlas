@@ -78,6 +78,107 @@ func TestTwoDevices(t *testing.T) {
 	}
 }
 
+func TestJoinBlobCodecs(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name    string
+		headers []string
+		want    bool
+	}{
+		{"legacy", nil, false},
+		{"supported", []string{"zstd-v1"}, true},
+		{"wrong case", []string{"ZSTD-v1"}, false},
+		{"unknown version", []string{"zstd-v2"}, false},
+		{"list", []string{"zstd-v1, other"}, false},
+		{"repeated header", []string{"zstd-v1", "zstd-v1"}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := startFixture(t, privateDir(t))
+			f.register(t)
+			f.post(t, admin, "invite", object{"project": board, "invite": invitation, "role": "editor"}, 200)
+			joined := f.post(t, guest, "join", object{"project": board, "device": guestKey, "invite": invitation}, 200, tt.headers...)
+			if len(joined) != 2 || joined["role"] != "editor" || joined["owner"] != ownerKey {
+				t.Fatal(joined)
+			}
+			pending := f.post(t, guest, "status", object{"project": board}, 200)
+			if len(pending) != 2 || pending["role"] != "pending" || pending["owner"] != ownerKey {
+				t.Fatal(pending)
+			}
+			f.checkPending(t, guestKey, tt.want)
+		})
+	}
+}
+
+func TestPendingCodecLifetime(t *testing.T) {
+	t.Parallel()
+	f := startFixture(t, privateDir(t))
+	f.register(t)
+	data := object{"project": board, "device": guestKey, "invite": invitation}
+	f.post(t, admin, "invite", object{"project": board, "invite": invitation, "role": "viewer"}, 200)
+	f.post(t, guest, "join", data, 200, "zstd-v1")
+	f.stop(t)
+	f = startFixture(t, f.cfg.dir)
+	f.checkPending(t, guestKey, true)
+	// Neither another device nor another token can downgrade a pending device.
+	f.post(t, otherToken, "join", data, 403)
+	f.post(t, guest, "join", object{"project": board, "device": otherKey, "invite": invitation}, 403)
+	f.checkPending(t, guestKey, true)
+	// Same device retries on 0.4.8, then upgrades again before confirmation.
+	f.post(t, guest, "join", data, 200)
+	f.checkPending(t, guestKey, false)
+	f.post(t, guest, "join", data, 200, "zstd-v1")
+	f.checkPending(t, guestKey, true)
+	f.post(t, admin, "invite", object{"project": board, "invite": otherInvite, "role": "editor"}, 200)
+	f.checkPending(t, "", false)
+	f.post(t, guest, "join", data, 403, "zstd-v1")
+	next := object{"project": board, "device": otherKey, "invite": otherInvite}
+	f.post(t, otherToken, "join", next, 200)
+	f.checkPending(t, otherKey, false)
+	f.post(t, otherToken, "join", next, 200, "zstd-v1")
+	f.checkPending(t, otherKey, true)
+	for range 2 {
+		f.post(t, admin, "accept", object{"project": board, "device": otherKey}, 200, "zstd-v1")
+	}
+	f.checkPending(t, "", false)
+	status := f.post(t, otherToken, "status", object{"project": board}, 200)
+	if _, ok := status["pending_zstd"]; ok || status["role"] != "editor" {
+		t.Fatal(status)
+	}
+}
+
+func TestAcceptRechecksPendingCodec(t *testing.T) {
+	t.Parallel()
+	f := startFixture(t, privateDir(t))
+	f.register(t)
+	f.post(t, admin, "invite", object{"project": board, "invite": invitation, "role": "viewer"}, 200)
+	join := object{"project": board, "device": guestKey, "invite": invitation}
+	accept := object{"project": board, "device": guestKey}
+	f.post(t, guest, "join", join, 200, "zstd-v1")
+	f.checkPending(t, guestKey, true)
+	// A downgraded guest retries after the owner has picked a snapshot codec.
+	f.post(t, guest, "join", join, 200)
+	f.post(t, admin, "accept", accept, 409, "zstd-v1")
+	f.post(t, guest, "me", object{}, 401)
+	f.post(t, guest, "pull", object{"project": board, "after": 0}, 403)
+	f.checkPending(t, guestKey, false)
+	f.post(t, admin, "accept", accept, 200)
+	f.post(t, admin, "accept", accept, 200, "zstd-v1")
+	status := f.post(t, guest, "status", object{"project": board}, 200)
+	if status["role"] != "viewer" || status["member"] != guestKey {
+		t.Fatal(status)
+	}
+}
+
+func (f *fixture) checkPending(t *testing.T, device string, want bool) {
+	t.Helper()
+	status := f.post(t, admin, "status", object{"project": board}, 200)
+	value, ok := status["pending_zstd"]
+	if status["pending"] != device || ok != want || (ok && value != true) {
+		t.Fatal(status)
+	}
+}
+
 type fixture struct {
 	cfg    config
 	done   chan error
@@ -162,7 +263,7 @@ func (f *fixture) invite(t *testing.T, role string) {
 	}
 }
 
-func (f *fixture) post(t *testing.T, token, action string, data object, status int) object {
+func (f *fixture) post(t *testing.T, token, action string, data object, status int, codecs ...string) object {
 	t.Helper()
 	body, err := json.Marshal(data)
 	if err != nil {
@@ -174,6 +275,9 @@ func (f *fixture) post(t *testing.T, token, action string, data object, status i
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
+	for _, codec := range codecs {
+		req.Header.Add("X-Atlas-Blob-Codecs", codec)
+	}
 	response, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)

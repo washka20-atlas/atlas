@@ -2,11 +2,13 @@
 
 // First run belongs to the desktop library, never to an exported board.
 window.createAtlasSetup=function(options){
+const services=window.atlasScope.services;
 const invited=/[#&](invite|target|project)=/.test(location.hash);
 let invitation=new URLSearchParams(location.hash.slice(1)).get('invite');
 if(invitation)history.replaceState(null,'',location.pathname+location.search);
+if(!services.team)invitation=null;
 const app=document.createElement('dialog');
-app.id='atlasSetup';
+app.id='atlasSetup';app.dataset.atlasRequires='lessons';
 app.setAttribute('aria-label','Настройка Атласа');
 document.body.append(app);
 const t=s=>window.atlasLanguage?.t(s)??s;
@@ -57,7 +59,7 @@ const next=(label='Продолжить',a='next')=>btn(a,label+ico('arrow-right
 const names={solo:'На этом Mac',team:'Пригласить коллегу',join:'По приглашению'};
 const routes={internet:'Через интернет',private:'Частная сеть',relay:'Свой сервер'};
 const types={later:'Пока без ИИ',cli:'Приложение на Mac',local:'Локальная модель',api:'Через API'};
-const titles=['Пространство','Настройка','Помощники','Практика'];
+
 const themes={auto:'Авто',light:'Светлая',dark:'Тёмная'};
 const state={goal:'solo',page:'goal',route:'private',helper:'later',done:false,noMotion:false,identity:'',optin:false};
 const lesson=window.createAtlasLesson({app,esc,ico,brand,t,state,go,changeTheme,persist,finishLesson});
@@ -124,6 +126,11 @@ async function restore(){
  Object.assign(state,{page:value?.page||'goal',goal:value?.goal||'solo',route:value?.route||'private',
   helper:value?.helper||'later',done:value?.done??existing,identity:prefs.profile.name==='Этот Mac'?'':prefs.profile.name,
   noMotion:prefs.profile.reduce==='always',optin:false,result:value?.result,exercise:null});
+ if(!services.team)state.goal='solo';
+ if(!services.assistants){
+  if(['helpers','advisor','review','external','advice'].includes(state.page))state.page='goal';
+  state.helper='later';
+ }
  if(value?.lesson){
   lesson.reset();
   Object.assign(state.exercise,value.lesson,{sample:false});
@@ -166,14 +173,16 @@ function poster(step){
  return `<div class="poster"><canvas aria-hidden="true"></canvas>${brand()}<div class="statement"><h2>${copy[0]}</h2><p>${copy[1]}</p></div></div>`
 }
 function steps(n){
- return `<div class="progressbar" aria-label="Шаг ${n+1} из 4">${titles.map((t,i)=>`<span class="${i<n?'past':n===i?'now':''}" ${n===i?'aria-current="step"':''}><b>${i<n?ico('check',13):i+1}</b><span>${t}</span></span>`).join('<i></i>')}</div>`
+ const titles=['Пространство','Настройка',...(services.assistants?['Помощники']:[]),'Практика'];
+ if(!services.assistants&&n===3)n--;
+ return `<div class="progressbar" aria-label="Шаг ${n+1} из ${titles.length}">${titles.map((t,i)=>`<span class="${i<n?'past':n===i?'now':''}" ${n===i?'aria-current="step"':''}><b>${i<n?ico('check',13):i+1}</b><span>${t}</span></span>`).join('<i></i>')}</div>`
 }
 function goal(){
  return heading('Как будете работать?','Начните с того, что нужно сейчас. Позже можно сменить режим или подключить коллегу.')+
  `<div class="choices">${choice('goal','solo','На этом Mac','Личные проекты без сервера и аккаунта.','laptop')}
- ${choice('goal','team','Пригласить коллегу','Создать общий проект и работать вдвоём.','users')}
- ${choice('goal','join','У меня есть приглашение','Открыть проект по ссылке от коллеги.','link-2')}</div>
- <div class="startActions">${next('Настроить вручную')}${btn('advisor',ico('sparkles',17)+'Настроить с ИИ','assist')}</div>
+ ${services.team?choice('goal','team','Пригласить коллегу','Создать общий проект и работать вдвоём.','users'):''}
+ ${services.team?choice('goal','join','У меня есть приглашение','Открыть проект по ссылке от коллеги.','link-2'):''}</div>
+ <div class="startActions">${next('Настроить вручную')}${services.assistants&&services.team?btn('advisor',ico('sparkles',17)+'Настроить с ИИ','assist'):''}</div>
  <p class="fine">${ico('circle-play',15)} В конце попробуем Атлас на учебном проекте.</p>`
 }
 const samples=['Работаю один, без сети и без ИИ','Мы в разных странах и часто работаем в разное время','Коллега прислал ссылку на проект'];
@@ -328,7 +337,7 @@ function helpers(){
 function recap(){
  const rows=[['goal','Режим',names[state.goal]],['connect','Профиль',state.identity||'Этот Mac']];
  if(state.goal==='team')rows.push(['connect','Канал',service()?routes[state.route]:'Подключить позже']);
- rows.push(['helpers','Помощники',prefs.models.length?String(prefs.models.length):'Пока без ИИ']);
+ if(services.assistants)rows.push(['helpers','Помощники',prefs.models.length?String(prefs.models.length):'Пока без ИИ']);
  return heading('Всё верно?','Проверьте выбор перед практикой. Настройки сохранятся на этом Mac.')+
  `<div class="recap">${rows.map(([k,label,value])=>btn('change:'+k,`<span>${label}</span><b ${label==='Профиль'&&state.identity?'data-no-i18n':''}>${esc(value)}</b>${ico('pen-line',15)}`,'change',`title="${t('Изменить')} · ${t(label)}"`)).join('')}</div>
  ${appearance()}${state.goal==='solo'?'':motion()}
@@ -387,13 +396,14 @@ function paint(focus){
  (origin||app.querySelector('h1'))?.focus({preventScroll:true});
 }
 function go(page){
+ if(page==='helpers'&&!services.assistants)page='recap';
  state.page=page;problem='';
  if(page!=='review'){request=null;preview=null}
  if(page==='learn'&&!state.exercise)lesson.reset();
  paint();persist();
 }
 function back(){
- const previous={advisor:'goal',external:'advisor',review:'advisor',advice:'advisor',connect:'goal',helpers:'connect',recap:'helpers',learn:'recap',result:'finish'};
+ const previous={advisor:'goal',external:'advisor',review:'advisor',advice:'advisor',connect:'goal',helpers:'connect',recap:services.assistants?'helpers':'connect',learn:'recap',result:'finish'};
  if(previous[state.page])go(previous[state.page]);
 }
 async function saveProfile(){
@@ -533,7 +543,7 @@ app.addEventListener('change',e=>{
  }
 });
 document.addEventListener('close',async e=>{
- if(!app.open||!['atlasPreferences','atlasConnect'].includes(e.target.id))return;
+ if(window.atlasPagePaused||!services.lessons||!app.open||!['atlasPreferences','atlasConnect'].includes(e.target.id))return;
  try{
   const before=prefs;
   await settings();
@@ -548,16 +558,35 @@ document.addEventListener('close',async e=>{
   paint(added?'next':state.page==='connect'?'defer':'add');
  }catch(error){fail(error.message)}
 },true);
-window.addEventListener('resize',()=>{clearTimeout(canvasTimer);canvasTimer=setTimeout(draw,90)});
+window.addEventListener('resize',()=>{
+ if(!app.open||window.atlasPagePaused)return;
+ clearTimeout(canvasTimer);canvasTimer=setTimeout(draw,90);
+});
+function reconcile(){
+ if(!services.lessons||window.atlasPagePaused){
+  clearTimeout(canvasTimer);lesson.pause();return;
+ }
+ if(!app.open)return;
+ if(state.page==='learn'){lesson.resume();return;}
+ for(const control of app.querySelectorAll('[data-step]')){
+  const step=control.dataset.step;
+  if(['goal:team','goal:join','join','share','configure'].includes(step))control.hidden=!services.team;
+  if(['add','models','advisor','change:helpers'].includes(step))control.hidden=!services.assistants;
+ }
+}
+addEventListener('atlas-services-changed',reconcile);
+addEventListener('atlas-page-paused',reconcile);
 new MutationObserver(()=>{if(app.open)draw()}).observe(document.documentElement,{attributes:true,attributeFilter:['data-atlas-color']});
 
 function present(){
+ if(!services.lessons||window.atlasPagePaused)return;
  if(!app.open)app.showModal();
  paint();
 }
 async function boot(){
  try{
   const value=await restore();
+  if(!services.lessons||window.atlasPagePaused)return;
   let migrated=false;
   try{migrated=JSON.parse(localStorage.getItem('atlas-intro-v1'))?.done===true}catch{}
   if(!value&&migrated)state.done=true;
@@ -570,7 +599,7 @@ async function boot(){
   }else if(!state.done&&!invited&&!location.hash&&!document.querySelector('dialog[open]'))present();
   notify();
  }catch{
-  if((!!invitation||!existing&&!invited)&&!document.querySelector('dialog[open]')){
+  if(services.lessons&&!window.atlasPagePaused&&(!!invitation||!existing&&!invited)&&!document.querySelector('dialog[open]')){
    app.showModal();
    app.innerHTML=`<div class="introFailure" role="alert">Не удалось загрузить настройки этого Mac. ${btn('reload','Повторить','assist')}</div>`;
   }
@@ -584,6 +613,7 @@ function start({hasProjects}={}){
  return ready;
 }
 async function open(mode){
+ if(!services.lessons||window.atlasPagePaused)return;
  await start();
  if(app.open)return;
  await writing;

@@ -179,7 +179,7 @@ def write_screen(team,db,board,source,html,replace,job=None):
         vid=projects.save_version(db,board,'До изменения на месте · '+str(target.get('title') or sid)[:110],
                                   'inplace',previous,author=job['label'] if job else None)
         details=dict(placement='inplace',checkpoint=vid,before=remember_version(db,board,previous))
-    if job:backups.before_ai(db,team.root,board)
+    if job and team.enabled('backups'):backups.before_ai(db,team.root,board)
     change=dict(action='edit' if replace else 'create',html=html,screen_id=sid,expected_sha256=source['sha256'])
     result=variants.run(db,team.root,board,location,change,inplace=replace)
     updated=variants.run(db,team.root,board,location,{'action':'package'})[0]
@@ -258,7 +258,7 @@ def spend(db,board,mid,count):
 
 def check(jobs,db,job,stop):
     current=get_job(db,job['board'],job['id'])
-    require(not stop.is_set() and current['state'] in ('reserved','running'),'Задание отменено.')
+    require(not jobs.stopped.is_set() and not stop.is_set() and current['state'] in ('reserved','running'),'Задание отменено.')
     require(current['expires']>now(),'Истёк срок выполнения.')
     allowed,stamp=jobs.permission(db,current)
     require(allowed and job.get('stamp',stamp)==stamp,'Права изменились. Подтвердите заново.')
@@ -366,6 +366,7 @@ def ask_with_lease(lock,model,secret,message,stop,step,interval=30,**options):
 
 
 def execute(jobs,job,stop):
+    if jobs.stopped.is_set() or stop.is_set():return
     board=job['board']
     lock=None
     try:
@@ -417,7 +418,7 @@ def execute(jobs,job,stop):
         jobs.store.debug.record('assistant','job',exc=error)
         with jobs.store.db() as db:
             row=db.execute('SELECT state FROM team_jobs WHERE board=? AND id=?',(board,job['id'])).fetchone()
-            if row and row[0] not in FINAL:
+            if not jobs.stopped.is_set() and not stop.is_set() and row and row[0] not in FINAL:
                 reason=str(error) if isinstance(error,ValueError) else 'Не удалось обработать результат.'
                 try:jobs.status(db,job,'failed',reason[:1000])
                 except ValueError:

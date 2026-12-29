@@ -1,0 +1,16 @@
+#atlasPaused {
+  box-sizing:border-box;
+  width:min(390px,calc(100vw - 32px));
+  margin:auto;
+  padding:24px;
+  color:var(--ink);
+  background:var(--surface);
+  border:1px solid var(--line);
+  border-radius:16px;
+  box-shadow:0 12px 48px var(--shadow);
+  text-align:left;
+}
+#atlasPaused::backdrop {background:var(--paper);opacity:.97}
+#atlasPaused h2 {margin:0;font-size:19px;font-weight:600;line-height:1.26;overflow-wrap:anywhere}
+#atlasPaused p {margin:10px 0 20px;font-size:14px;line-height:1.45;color:var(--muted);overflow-wrap:anywhere}
+#atlasPaused button {min-height:36px;padding:8px 14px;white-space:normal}

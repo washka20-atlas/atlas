@@ -1,7 +1,7 @@
 'use strict';
 
 /** Keep tabs as board references. Live documents belong only to the active viewer. */
-window.createBoardNav=function(ui,{bar,origin,nav,header,live,pin,tools,mode}){
+window.createBoardNav=function(ui,{bar,origin,nav,header,live,pin,divider,tools,mode}){
   const {button,raw,current}=ui,{icon,available,kind}=window.atlasScope,t=window.atlasLanguage.t;
   const optionsNode=bar.querySelector('.ws-options'),projectName=byId('projectname');
   const side=byId('side'),toggle=byId('navtoggle');
@@ -185,7 +185,9 @@ window.createBoardNav=function(ui,{bar,origin,nav,header,live,pin,tools,mode}){
       paintPages();pagePicker.focus();
     });
     hide.prepend(icon('hide'));hide.disabled=pages.length-hidden.size<=1;
-    show(anchor,'Страница',raw(page,'strong'),rename,hide,el('small','','Скрывается только у вас. Вернуть можно в списке всех страниц.'));
+    const download=button('Скачать страницу в HTML…',()=>{popup.close();chooseHTML('page',null,page);});
+    download.disabled=!model.some(s=>s.page===page);
+    show(anchor,'Страница',raw(page,'strong'),rename,download,hide,el('small','','Скрывается только у вас. Вернуть можно в списке всех страниц.'));
   }
   function paintPages(){
     if(!pages.length)return;
@@ -220,7 +222,7 @@ window.createBoardNav=function(ui,{bar,origin,nav,header,live,pin,tools,mode}){
         pageList.append(row);
       }
     }
-    if(lastPage&&lastPage!==activePage){live.close();window.atlasReview.cancelPick();}
+    if(lastPage&&lastPage!==activePage){live?.close();window.atlasReview?.cancelPick();}
     lastPage=activePage;
     paintPages();
   }
@@ -233,11 +235,12 @@ window.createBoardNav=function(ui,{bar,origin,nav,header,live,pin,tools,mode}){
     }
   });
   rebuild();
-  const divider=pin.nextElementSibling;
+
   const edge=el('div','board-edge');
   for(const name of ['pointerdown','wheel','click'])edge.addEventListener(name,e=>e.stopPropagation());
   stage.append(edge);
   function commentSettings(prefs){
+    if(!window.atlasScope.services.discussions){edge.hidden=true;return;}
     document.documentElement.dataset.commentStyle=prefs.comment_style||'atlas';
     const position=prefs.comment_position||'bottom';
     if(position===pin.dataset.position)return;
@@ -262,7 +265,7 @@ window.createBoardNav=function(ui,{bar,origin,nav,header,live,pin,tools,mode}){
   wide.addEventListener('change',()=>placeModes(mode()));
   return {choose,mode:placeModes,update(box,state){
     commentSettings(state.profile);
-    window.atlasReview.discussions(state,pin,()=>ui.preferences('appearance'));
+    if(window.atlasScope.services.discussions)window.atlasReview.discussions(state,pin,()=>ui.preferences('appearance'));
     if(!box)return;
     const next=box.projects.filter(available);
     if(!next.some(p=>p.board===current())&&available(state.room||{}))

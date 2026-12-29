@@ -115,11 +115,26 @@ def verify_bundle(app, data, info, arch, tools):
                 'LSMinimumSystemVersion','SURequireSignedFeed','SURequireFeedBundleIdentifier','SUVerifyUpdateBeforeExtraction'):
         require(actual.get(key) == info[key], 'Unexpected ' + key)
     require(json.loads((contents/'Resources/ReleaseNotes.json').read_text()) == data, 'Release notes differ')
-    for binary in ('Atlas','atlas-host','atlas-sync','atlas-internet'):
+    for binary in ('Atlas','atlas-core','atlas-host','atlas-sync','atlas-internet'):
         subprocess.run(['xcrun','lipo',contents/'MacOS'/binary,'-verify_arch',arch],check=True)
     framework = Path('Sparkle.framework/Sparkle')
     require((contents/'Frameworks'/framework).read_bytes() == (tools/framework).read_bytes(), 'Unexpected framework')
     assets = contents/'Resources/ROOT'
+    require(not (contents/'Resources/AtlasPluginDevelopment').exists(), 'Development plugins enabled')
+    if tuple(map(int,actual['CFBundleShortVersionString'].split('.'))) >= (0,5,0):
+        require((contents/'Resources/atlas.artifacts.atlasplugin').is_file(), 'Missing offline viewer')
+        require((contents/'Resources/atlas.canvas.atlasplugin').is_file(), 'Missing canvas')
+        require((contents/'Resources/atlas.library.atlasplugin').is_file(), 'Missing library')
+        with tempfile.TemporaryDirectory() as test:
+            request=[contents/'MacOS/atlas-core',Path(test)/'library.sqlite3','plugins']
+            result=json.loads(subprocess.check_output(request,input=b'{"action":"catalog"}',timeout=10))
+            require(result['feed']['configured'] and not result['sandbox'], 'Missing publisher keys')
+            require(any(p['manifest']['id']=='atlas.artifacts' and p['enabled'] for p in result['plugins']),
+                    'Offline viewer is not trusted')
+            require(any(p['manifest']['id']=='atlas.canvas' and p['enabled'] for p in result['plugins']),
+                    'Canvas is not trusted')
+            require(any(p['manifest']['id']=='atlas.library' and p['enabled'] for p in result['plugins']),
+                    'Library is not trusted')
     for file in [ROOT/'index.html',ROOT/'examples/live.html',ROOT/'library.js',
                  *[p for p in (ROOT/'ui').iterdir() if p.suffix in ('.js','.css','.ttf','.png')]]:
         require(file.read_bytes() == (assets/file.relative_to(ROOT)).read_bytes(), 'Outdated asset ' + file.name)

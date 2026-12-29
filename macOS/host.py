@@ -2,8 +2,10 @@
 """Loopback transport for the Atlas desktop window and local browsers."""
 import backups, reviews, projects
 import argparse
+import codecs
 import hashlib
 import json
+import migration
 import os
 import re
 import sqlite3
@@ -11,16 +13,123 @@ import sys
 import shutil
 import signal
 import socketserver
+import subprocess
 import threading
+import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
+from library_preview import LARGE_RECORD, library_view
 
 MAX_BODY = 64 * 1024 * 1024
+STREAMED = object()
+BLOCK = 256 << 10
 MIME = {'.html':'text/html; charset=utf-8','.ttf':'font/ttf','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8'}
 class Problem(Exception):
     def __init__(self,status,reason): self.status,self.reason=status,reason
+
+
+SERVICES={'discussions','tasks','assistants','backups','notifications','tools','lessons','diagnostics','team'}
+HANDLERS={'canvas','library','artifacts'}
+
+
+def checked_flags(flags, names):
+    if not isinstance(flags,dict) or set(flags)!=names or any(type(v)!=bool for v in flags.values()):
+        raise Problem(503,'Не удалось проверить службы Атласа.')
+    return flags
+
+
+def service_flags(server):
+    if getattr(server,'canvas_core',None):
+        return checked_flags(plugin_request(server,'services'),SERVICES)
+    if not getattr(sys,'frozen',False) and os.environ.get('ATLAS_TESTING')=='1' and 'ATLAS_TEST_SERVICES' in os.environ:
+        flags=json.loads(os.environ['ATLAS_TEST_SERVICES'])
+        if not isinstance(flags,dict) or not flags.keys()<=SERVICES or any(type(v)!=bool for v in flags.values()):
+            raise ValueError('Некорректные настройки тестового профиля.')
+        return dict.fromkeys(SERVICES,True)|flags
+    return {}
+
+
+def plugin_request(server, action):
+    try:
+        result = subprocess.run([server.canvas_core, server.database, 'plugins'],
+                                input=json.dumps({'action':action}).encode(),
+                                capture_output=True, check=True, timeout=8)
+        return json.loads(result.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise Problem(503,'Не удалось проверить плагины Атласа.') from error
+
+
+def registry_stamp(server):
+    stamps=[]
+    for filename in ('Plugins.sqlite3','Plugins.test.sqlite3'):
+        try:
+            meta=(server.state/filename).stat()
+            stamps.append((meta.st_ino,meta.st_mtime_ns,meta.st_size))
+        except FileNotFoundError:stamps.append(None)
+    return stamps
+
+
+def plugin_version(server, name):
+    # Browser windows piggyback on normal library reads. Recheck trust only when the registry changed.
+    stamps=registry_stamp(server)
+    cache=name+'_version'
+    previous,version=getattr(server,cache,(None,''))
+    if stamps!=previous:
+        result=plugin_request(server,name+'Status')
+        version=result['hash'] if result['enabled'] else 'disabled'
+        setattr(server,cache,(stamps,version))
+    return version
+
+
+def canvas_unavailable():
+    return """<!doctype html><html lang="ru"><meta charset="utf-8"><title>Canvas · Атлас</title>
+    <style>:root{color-scheme:light dark}body{max-width:440px;margin:18vh auto;padding:24px;
+    font:15px/1.5 system-ui}button,a{font:inherit;margin-right:15px}button{padding:6px 12px}</style>
+    <h1>Холст недоступен</h1><p>Чтобы открыть эту доску, включите Canvas в меню «Плагины».
+    Документ сохранён в библиотеке.</p><button id="open">Повторить</button>
+    <a href="/library.html">В библиотеку</a><script>
+    const bridge=window.webkit?.messageHandlers?.atlasCanvas,button=document.getElementById('open');
+    if(bridge)button.textContent='Подключить Canvas…';
+    button.onclick=()=>bridge?bridge.postMessage('enable'):location.reload();
+    </script></html>""".encode()
+
+
+def library_unavailable():
+    return """<!doctype html><html lang="ru"><meta charset="utf-8"><title>Библиотека · Атлас</title>
+    <style>:root{color-scheme:light dark}body{max-width:440px;margin:18vh auto;padding:24px;
+    font:15px/1.5 system-ui}button{font:inherit;margin-right:12px;padding:6px 12px}</style>
+    <h1>Библиотека отключена</h1><p>Чтобы увидеть проекты, включите «Библиотеку» в меню «Плагины».
+    Прямые ссылки на документы по-прежнему работают.</p>
+    <button id="open">Повторить</button><button id="file" hidden>Открыть файл…</button>
+    <script src="/atlas-host.js"></script><script src="/ui/navigation.js"></script>
+    <script src="/ui/library-host.js"></script></html>""".encode()
+
+
+def artifact_unavailable():
+    return """<!doctype html><html lang="ru"><meta charset="utf-8"><title>Артефакты · Атлас</title>
+    <style>:root{color-scheme:light dark}body{max-width:440px;margin:18vh auto;padding:24px;
+    font:15px/1.5 system-ui}button{font:inherit;margin-right:12px;padding:6px 12px}</style>
+    <h1>Артефакты отключены</h1><p>Для просмотра HTML включите «Артефакты» в меню «Плагины».</p>
+    <button id="open" onclick="location.reload()">Повторить</button>
+    <a href="/library.html">В библиотеку</a></html>""".encode()
+
+
+def standalone_artifact(server, item):
+    if not item or item.startswith('shared-'):return False
+    with server.team.store.db(False) as db:
+        if item.startswith('disk:'):
+            draft=db.execute("""SELECT json_array_length(CAST(body AS TEXT),'$.screens')
+                FROM records WHERE space='drafts' AND k=?""",('atlas-library-view:/index.html:'+item+':draft',)).fetchone()
+            if draft and draft[0]!=1:return False
+            catalog=server.catalog_path.read_text().removeprefix('globalThis.atlasDiskCatalog=').strip().removesuffix(';')
+            return any(row['id']==item and row['kind']=='artifact' for row in json.loads(catalog))
+        return db.execute("""SELECT 1 FROM records i
+            LEFT JOIN records d ON d.space='drafts' AND d.k='atlas-library-view:/index.html:'||i.k||':draft'
+            WHERE i.space='items' AND i.k=? AND json_extract(CAST(i.body AS TEXT),'$.kind')='artifact'
+            AND CASE WHEN d.rev IS NOT NULL THEN json_array_length(CAST(d.body AS TEXT),'$.screens')
+                ELSE json_array_length(CAST(i.body AS TEXT),'$.package.screens') END=1""",(item,)).fetchone() is not None
 
 def encoded(value):
     return json.dumps(value,ensure_ascii=False,separators=(',',':')).encode()
@@ -41,6 +150,85 @@ class LoopbackServer(ThreadingHTTPServer):
     def server_bind(self):
         socketserver.TCPServer.server_bind(self)
         self.server_name,self.server_port=self.server_address[:2]
+        self.runtime_lock=threading.Condition()
+        self.runtime_revision=0
+        self.handler_cache=(None,None)
+        self.backups=None
+        self.next_registry_check=0
+        self.report_retry_at=0
+
+    def service_actions(self):
+        # A committed removal still takes effect if the manager closes before sending its POST.
+        now=time.monotonic()
+        if now<self.next_registry_check:return
+        self.next_registry_check=now+1
+        if not self.runtime_lock.acquire(False):return
+        try:
+            if getattr(self,'canvas_core',None):self.runtime()
+            if self.team.enabled('team') and self.team.jobs.unreported:
+                # Retry only the terminal notice, never the paid operation.
+                if now>=self.report_retry_at:
+                    self.report_retry_at=now+30
+                    self.team.jobs.report_interrupted()
+            else:self.report_retry_at=0
+        except (Problem,OSError,ValueError,RuntimeError,sqlite3.Error) as exc:
+            self.team.store.debug.record('app','plugins',exc=exc)
+        finally:self.runtime_lock.release()
+
+    def runtime(self,apply=False,since=None):
+        with self.runtime_lock:
+            if since is not None:
+                self.runtime_lock.wait_for(lambda:self.runtime_revision!=since or self.team.store.stopping.is_set(),10)
+            saved,handlers=self.handler_cache
+            managed=getattr(self,'canvas_core',None)
+            try:
+                stamps=registry_stamp(self) if managed else None
+                if managed and (apply or stamps!=saved):
+                    runtime=plugin_request(self,'runtime')
+                    if not isinstance(runtime,dict):raise Problem(503,'Не удалось проверить службы Атласа.')
+                    flags=checked_flags(runtime.get('services'),SERVICES)
+                    handlers=checked_flags(runtime.get('handlers'),HANDLERS)
+                    apply=True
+                elif not managed:
+                    flags=service_flags(self) if apply else self.services
+                    handlers=dict.fromkeys(HANDLERS,True)
+            except (Problem,OSError):
+                self.handler_cache=(None,None)
+                try:self.apply_services(dict.fromkeys(SERVICES,False))
+                finally:
+                    self.runtime_revision+=1
+                    self.runtime_lock.notify_all()
+                raise
+            if apply:
+                self.handler_cache=(None,None)
+                try:
+                    self.apply_services(flags)
+                    self.handler_cache=stamps,handlers
+                finally:
+                    self.runtime_revision+=1
+                    self.runtime_lock.notify_all()
+            result=dict(services=self.services or dict.fromkeys(SERVICES,True),handlers=handlers)
+            if since is not None:result['revision']=self.runtime_revision
+            return result
+
+    def apply_services(self,flags):
+        copies=flags.get('backups',True)
+        if (self.services==flags and self.team.configured(flags)
+                and bool(self.backups)==copies and not (self.backups and self.backups.closing.is_set())):return
+        try:
+            try:self.team.reconfigure(flags)
+            finally:
+                if self.backups and (not copies or self.backups.closing.is_set()):
+                    self.backups.close()
+                    self.backups=None
+                if copies and not self.backups:
+                    try:self.backups=backups.Backups(self.team.store,self.root)
+                    except Exception:
+                        self.team.configure(self.team.services|{'backups':False})
+                        raise
+        finally:
+            self.services=self.team.services
+            self.team.store.notify()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -48,10 +236,17 @@ class Handler(BaseHTTPRequestHandler):
         super().setup()
         self.connection.settimeout(20)
     def log_message(self,*args): pass
-    def reply(self,status,body,mime='application/json; charset=utf-8'):
+    def reply(self,status,body,mime='application/json; charset=utf-8',*,blob=None):
         self.send_response(status)
+        for name in ('canvas','library'):
+            header='X-Atlas-'+name.title()
+            version=self.headers.get(header)
+            if version and getattr(self.server,'canvas_core',None):
+                try:current=plugin_version(self.server,name)
+                except (Problem,OSError):current='disabled'
+                if current!=version:self.send_header(header,'changed')
         self.send_header('Content-Type',mime)
-        self.send_header('Content-Length',str(len(body)))
+        self.send_header('Content-Length',str(len(body)+(len(blob)+1 if blob is not None else 0)))
         self.send_header('Cache-Control','no-store')
         self.send_header('X-Content-Type-Options','nosniff')
         self.send_header('Referrer-Policy','no-referrer')
@@ -60,9 +255,13 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('X-Frame-Options','DENY')
         try:
             self.end_headers()
-            if self.command!='HEAD':self.wfile.write(body)
-        except (BrokenPipeError,ConnectionResetError):
-            # A project switch can close the socket while an error response is in flight.
+            if self.command=='HEAD':return
+            self.wfile.write(body)
+            if blob is not None:
+                while block:=blob.read(BLOCK):self.wfile.write(block)
+                self.wfile.write(b'}')
+        except (OSError,sqlite3.Error):
+            # Headers are already committed. A second JSON response would corrupt the first.
             self.close_connection=True
     def failure(self,path,obj,status,reason,exc):
         command=path.removeprefix('/api/').split('/')[0]
@@ -91,18 +290,47 @@ class Handler(BaseHTTPRequestHandler):
                 if self.command=='POST':
                     if self.headers.get_content_type()!='application/json':raise Problem(415,'Требуется JSON.')
                     length=int(self.headers.get('Content-Length','0'))
-                    if not 0<length<=MAX_BODY:raise Problem(413,'Неподходящий размер запроса.')
+                    limit=128 << 20 if path in ('/api/items','/api/drafts') else MAX_BODY
+                    if not 0<length<=limit:raise Problem(413,'Неподходящий размер запроса.')
                     raw=self.rfile.read(length)
                     # Navigating away can close the upload after a valid prefix.
                     if len(raw)!=length:
                         self.close_connection=True
                         return
                     obj=json.loads(raw)
+                    del raw
                     if not isinstance(obj,dict):raise Problem(400,'Требуется объект JSON.')
-                result=self.api(path,q,obj)
+                if path=='/api/services':
+                    if self.command=='POST' and obj!={}:raise Problem(400,'Состояние служб задаёт локальный реестр.')
+                    since=None
+                    if self.command=='GET' and 'since' in q:
+                        if len(q['since'])!=1 or not re.fullmatch(r'-1|[0-9]{1,16}',q['since'][0]):
+                            raise Problem(400,'Некорректная версия реестра.')
+                        since=int(q['since'][0])
+                    result=self.server.runtime(self.command=='POST',since)
+                elif path=='/api/services/check':
+                    if self.command!='POST':raise Problem(405,'Используйте POST.')
+                    if (set(obj)!={'disable'} or not isinstance(obj['disable'],list)
+                            or any(not isinstance(k,str) or k not in SERVICES for k in obj['disable'])):
+                        raise Problem(400,'Укажите отключаемые службы.')
+                    if self.server.team.busy(set(obj['disable'])):
+                        raise Problem(409,'Помощник ещё работает. Дождитесь ответа или отмените запрос в задачах.')
+                    result={}
+                elif path=='/api/team' and obj and obj.get('action')=='watch':
+                    result=self.api(path,q,obj)
+                    with self.server.runtime_lock:
+                        if self.server.services:result['services']=self.server.services
+                elif (path in ('/api/notes','/api/review','/api/tools','/api/intro','/api/backups')
+                      or path=='/api/team' and obj and obj.get('action') not in self.server.team.PROVIDER_ACTIONS):
+                    with self.server.runtime_lock:
+                        self.server.runtime()
+                        result=self.api(path,q,obj)
+                else:
+                    if path=='/api/team':self.server.runtime()
+                    result=self.api(path,q,obj)
                 if self.command=='POST' and path in ('/api/variant','/api/review','/api/project','/api/items','/api/layouts','/api/notes','/api/library-meta'):
                     self.server.team.store.notify()
-                self.reply(200,encoded(result))
+                if result is not STREAMED:self.reply(200,encoded(result))
             elif self.command in ('GET','HEAD'):
                 # HTML endpoints serve the Atlas viewer. A 204 keeps a running prototype intact.
                 if self.headers.get('Sec-Fetch-Dest') in ('frame','iframe') and (path=='/' or Path(path).suffix.lower() in ('.html','.htm')):
@@ -134,9 +362,9 @@ class Handler(BaseHTTPRequestHandler):
         static={'/library.html','/library.js','/library-data.js','/library.css','/index.html','/examples/live.html'}
         file=(self.server.assets if path in static else root)/path.lstrip('/')
         if file.resolve()!=file or not file.is_file():raise Problem(404,'Файл не найден.')
-        if path in static:
+        if path in static and not (path=='/examples/live.html' and getattr(self.server,'canvas_core',None)):
             raw=file.read_bytes()
-        elif path.startswith(('/exports/','/artifacts/')) and file.suffix.lower() in ('.html','.htm'):
+        elif path=='/examples/live.html' or (path.startswith(('/exports/','/artifacts/')) and file.suffix.lower() in ('.html','.htm')):
             # Treat user documents as data. Only the installed viewer executes on this origin.
             match=self.server.catalog.SEED.search(file.read_text(encoding='utf-8-sig'))
             if not match:raise Problem(404,'Откройте артефакт из библиотеки.')
@@ -146,6 +374,24 @@ class Handler(BaseHTTPRequestHandler):
             raw=raw.replace(b'id="libraryHome" href="library.html"',b'id="libraryHome" href="/library.html"')
         else:raise Problem(404,'Файл не найден.')
         if file.suffix=='.html' and b'<script id="runtime">' in raw:
+            if self.server.services:
+                flags=encoded(self.server.services)
+                raw=raw.replace(b'<head>',b'<head><script data-atlas-desktop>window.atlasServices=Object.freeze('+flags+b')</script>',1)
+            params=parse_qs(urlsplit(self.path).query,keep_blank_values=True)
+            library=path=='/index.html' and 'library' in params and not params.get('item',[''])[0]
+            managed=getattr(self.server,'canvas_core',None)
+            canvas=managed and not library
+            if managed:
+                try:handlers=plugin_request(self.server,'handlers')
+                except Problem:handlers={}
+                if library:
+                    if not handlers.get('library'):return library_unavailable(),MIME['.html']
+                    raw=raw.replace(b'<script id="runtime">',b'<script data-atlas-desktop src="/ui/library-host.js"></script><script id="runtime">',1)
+                elif path=='/index.html' and standalone_artifact(self.server,params.get('item',[''])[0]):
+                    if not handlers.get('artifacts'):return artifact_unavailable(),MIME['.html']
+                    canvas=False
+                elif not handlers.get('canvas'):
+                    return canvas_unavailable(),MIME['.html']
             raw=raw.replace(b'<script id="runtime">',b'<script id="atlas-host-client" src="/atlas-host.js"></script><script src="/atlas-review.js" defer></script><link rel="stylesheet" href="/atlas-review.css"><script id="runtime">',1)
             extra=[]
             # A different free loopback port gets a new browser storage origin.
@@ -159,12 +405,19 @@ class Handler(BaseHTTPRequestHandler):
                 extra.append(f'<script data-atlas-desktop>window.atlasLanguage.set("{language}")</script>')
             styles=('team.css','preferences.css','diagnostics.css','connect.css','workspace.css','tasks.css')
             scripts=('navigation.js','model-picker.js','diagnostics.js','preferences.js','connect.js','team.js','tasks.js')
-            if 'library' in parse_qs(urlsplit(self.path).query,keep_blank_values=True):
+            if canvas:scripts=('canvas-host.js',*scripts)
+            if library:
                 styles+=('setup.css',)
                 scripts=('setup-art.js','setup-lesson.js','setup.js',*scripts,'library-feed.js')
             else:
                 styles+=('live.css','board-nav.css')
                 scripts+=('board-nav.js','workspace.js','activity.js','live.js','mentions.js','chat-feed.js','chat.js')
+            if managed:
+                styles+=('plugin-host.css',)
+                if library:
+                    # The inline runtime can load library.js before deferred scripts have run.
+                    extra.append('<script data-atlas-desktop src="/ui/plugin-host.js"></script>')
+                else:scripts=('plugin-host.js',*scripts)
             for name in styles+('updates.css',)+scripts+('updates.js',):
                 if not (self.server.assets/'ui'/name).is_file():continue
                 if name.endswith('.css'):
@@ -176,6 +429,21 @@ class Handler(BaseHTTPRequestHandler):
     def api(self,path,q,obj):
         method=self.command;workspace=self.server.root/'workspace'
         team=self.server.team
+        feature={'/api/backups':'backups','/api/intro':'lessons','/api/tools':'tools','/api/notes':'discussions'}.get(path)
+        if path=='/api/review' and method=='POST':
+            if obj.get('action')=='comment':feature='discussions'
+            elif obj.get('action')=='decide':feature='tasks'
+        if feature and not team.enabled(feature):raise Problem(403,'Плагин выключен на этом Mac.')
+        if path in ('/api/handlers','/api/library','/api/canvas') and method=='GET' and getattr(self.server,'canvas_core',None):
+            name=path.split('/')[-1]
+            if name=='handlers':return plugin_request(self.server,name)
+            # Only the bundled first-party code may run in the browser's page world.
+            # Independently downloaded versions use WKContentWorld in the Mac app.
+            code=plugin_request(self.server,name+'Panel')
+            package=self.server.canvas_core.parent.parent/f'Resources/atlas.{name}.atlasplugin'
+            if not package.is_file() or package.is_symlink() or package.stat().st_size>4*1024*1024 or hashlib.sha256(package.read_bytes()).hexdigest()!=code['hash']:
+                raise Problem(409,'Откройте обновлённый плагин в приложении Атлас.')
+            return code
         if path=='/api/backups':
             if method not in ('GET','POST'):raise Problem(405,'Используйте POST.')
             try:return self.server.backups.command(obj)
@@ -192,7 +460,8 @@ class Handler(BaseHTTPRequestHandler):
             try:return team.command(obj)
             except ValueError as exc:raise Problem(400,str(exc)) from exc
         if path=='/api/tools':
-            if method!='POST' or self.headers.get('Origin'):raise Problem(403,'Нужен локальный инструмент.')
+            if method!='POST' or self.headers.get('Origin') or not team.enabled('tasks'):
+                raise Problem(403,'Нужен локальный инструмент и включённые задачи.')
             from team_tokens import handle
             try:return handle(team,self.headers.get('Authorization',''),obj)
             except ValueError as exc:raise Problem(403,str(exc)) from exc
@@ -304,6 +573,7 @@ class Handler(BaseHTTPRequestHandler):
                 if method=='GET':
                     db.execute('BEGIN')
                     result=reviews.context(db,q.get('id',[None])[0])
+                    if not team.enabled('discussions'):result['comments']=[]
                     if result['comments'] and q.get('path'):
                         projects.annotate(db,self.server.root,result,q['path'][0])
                     return result
@@ -342,12 +612,28 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if method=='GET':
                 if space in ('items','drafts') and 'view' in q:
-                    from library_preview import library_view
                     db.execute('BEGIN')
                     return library_view(db,storage,key,q)
                 if space in ('items','library-meta') and not key:
                     return [json.loads(r['body']) for r in db.execute('SELECT body FROM records WHERE space IN (?,?)',(space, 'team-items' if space=='items' else space))]
-                if 'since' in q:
+                if space in ('items','drafts') and key and hasattr(db,'blobopen'):
+                    # Pin the revision and the body to the same WAL snapshot.
+                    db.execute('BEGIN')
+                    row=db.execute("""SELECT rowid,rev,typeof(body)='blob' AND length(body)>=?
+                                      FROM records WHERE space=? AND k=?""",(LARGE_RECORD,storage,key)).fetchone()
+                    if 'since' in q and str(row[1] if row else 0)==q['since'][0]:return {'unchanged':True}
+                    if row and row[2] and db.execute("SELECT json_valid(CAST(body AS TEXT)) FROM records WHERE rowid=?",(row[0],)).fetchone()[0]:
+                        with db.blobopen('records','body',row[0],readonly=True) as blob:
+                            # JSON1 alone accepts invalid UTF-8. Never send a partial invalid document.
+                            decoder=codecs.getincrementaldecoder('utf-8')()
+                            while block:=blob.read(BLOCK):
+                                if b'\0' in block:raise ValueError('Некорректный JSON.')
+                                decoder.decode(block)
+                            decoder.decode(b'',final=True)
+                            blob.seek(0)
+                            self.reply(200,b'{"rev":'+encoded(row[1])+b',"value":',blob=blob)
+                        return STREAMED
+                elif 'since' in q:
                     stamp=db.execute('SELECT rev FROM records WHERE space=? AND k=?',(storage,key)).fetchone()
                     if str(stamp[0] if stamp else 0)==q['since'][0]:return {'unchanged':True}
                 row=db.execute('SELECT rev,body FROM records WHERE space=? AND k=?',(storage,key)).fetchone()
@@ -355,6 +641,9 @@ class Handler(BaseHTTPRequestHandler):
             if method!='POST' or not key:raise Problem(405,'Метод не поддерживается.')
             with db:
                 db.execute('BEGIN IMMEDIATE')
+                if space=='items' and not key.startswith('shared-') and db.execute(
+                        'SELECT 1 FROM team_rooms WHERE board=?',(key,)).fetchone():
+                    raise Problem(403,'Общий проект нельзя изменить как личный.')
                 row=db.execute('SELECT rev,body FROM records WHERE space=? AND k=?',(storage,key)).fetchone()
                 rev=row['rev'] if row else 0
                 if space=='notes':
@@ -373,11 +662,18 @@ class Handler(BaseHTTPRequestHandler):
                     value={k:value[k] for k in ('text','writer','seq')}
                 elif space=='library-meta':
                     old=json.loads(row['body']) if row else {'id':key}
-                    if set(obj)=={'purge','ticket'} and obj['purge'] is True:
-                        team.purge(db,key)
+                    if set(obj) in ({'purge','ticket'},{'purge','ticket','snapshot'}) and obj['purge'] is True:
                         if old.get('purged'):return {'rev':rev}
                         if not old.get('trashed') or old.get('ticket')!=obj['ticket']:
                             raise Problem(409,'Элемент в корзине изменился. Обновите список.')
+                        if 'snapshot' in obj:
+                            def revision(area,name):
+                                record=db.execute('SELECT rev FROM records WHERE space=? AND k=?',(area,name)).fetchone()
+                                return record[0] if record else 0
+                            if obj['snapshot']!=dict(rev=revision(variants.storage_space('items',key),key),
+                                    draftRev=revision('drafts','atlas-library-view:/index.html:'+key+':draft')):
+                                raise Problem(409,'Документ изменился. Проверьте его перед удалением.')
+                        team.purge(db,key)
                         # Files and the built-in viewer remain on disk. Discard library-owned data.
                         removed=db.execute("DELETE FROM records WHERE space IN ('items','team-items') AND k=?",(key,)).rowcount
                         reviews.forget(db,key)
@@ -488,6 +784,7 @@ def main():
     frozen=getattr(sys,'frozen',False)
     if not frozen:sys.path.insert(0,str(root))
     import bridge,catalog
+    migration.protect(state/'library.sqlite3')
     if frozen:
         legacy=Path.home()/'ArtifactCanvas'
         standard_state=(Path.home()/'Library/Application Support/AtlasCanvas').resolve()
@@ -505,21 +802,22 @@ def main():
     for p in ('index.html','library.html','library.js','workspace/screens.json'):
         if not (root/p).is_file():raise SystemExit('Отсутствует '+str(root/p))
     catalog.refresh(root,catalog_path)
+    import collaboration
+    from team_store import Store
+    store=Store(state/'library.sqlite3')
     try:server=LoopbackServer(('127.0.0.1',args.port),Handler)
     except OSError as err:
         import errno
         if err.errno!=errno.EADDRINUSE:raise
         server=LoopbackServer(('127.0.0.1',0),Handler)
     server.assets=assets;server.catalog_path=catalog_path;server.state=state
+    if frozen:
+        server.canvas_core=Path(sys.executable).with_name('atlas-core')
+    elif not frozen and os.environ.get('ATLAS_TESTING')=='1' and os.environ.get('ATLAS_CORE_BINARY'):
+        server.canvas_core=Path(os.environ['ATLAS_CORE_BINARY']).resolve(strict=True)
     server.root=root;server.database=state/'library.sqlite3';server.bridge=bridge;server.catalog=catalog;server.workspace_lock=threading.Lock()
-    db=open_db(server)
-    with db:
-        db.execute('PRAGMA journal_mode=WAL')
-        db.execute('CREATE TABLE IF NOT EXISTS records(space TEXT,k TEXT,rev INTEGER,body BLOB,PRIMARY KEY(space,k))')
-        reviews.initialize(db);projects.initialize(db)
-    db.close()
-    import collaboration
-    server.team=collaboration.Team(server)
+    server.services=service_flags(server)
+    server.team=collaboration.Team(server,store)
     journal=server.team.store.debug
     journal.record('app','start','info')
     previous_hook=threading.excepthook
@@ -527,7 +825,7 @@ def main():
         journal.record('app','error',exc=args.exc_value)
         previous_hook(args)
     threading.excepthook=thread_failure
-    server.backups=backups.Backups(server.team.store,root)
+    server.backups=backups.Backups(server.team.store,root) if server.team.enabled('backups') else None
     origin=f'http://127.0.0.1:{server.server_port}'
     bridge.dump(state/'address.json',{'origin':origin,'library':origin+'/library.html'})
     print(origin,flush=True)
@@ -542,13 +840,44 @@ def main():
     threading.Thread(target=supervise,daemon=True).start()
     try:server.serve_forever(poll_interval=.15)
     finally:
-        server.backups.close()
-        server.team.close()
+        with server.runtime_lock:
+            if server.backups:server.backups.close()
+            server.team.close()
+            server.runtime_lock.notify_all()
         server.server_close()
         threading.excepthook=previous_hook
         journal.record('app','stop','info')
 if __name__=='__main__':
-    if sys.argv[1:2]==['tools']:
+    if len(sys.argv)==3 and sys.argv[1]=='preflight':
+        os.umask(0o077)
+        migration.protect(Path(sys.argv[2]))
+    elif len(sys.argv)==4 and sys.argv[1]=='recover-profile':
+        os.umask(0o077)
+        source=Path(sys.argv[2]).resolve()
+        destination=Path(sys.argv[3])
+        if destination.resolve().is_relative_to(source):
+            raise SystemExit('Выберите папку за пределами действующей библиотеки.')
+        migration.restore_snapshot(source/migration.SNAPSHOT,destination)
+    elif len(sys.argv)==3 and sys.argv[1]=='legacy-write':
+        if not getattr(sys,'frozen',False):sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+        import library_mcp
+        os.umask(0o077)
+        try:
+            request=json.loads(sys.stdin.buffer.read(MAX_BODY+1))
+            database=Path(sys.argv[2])
+            flags={}
+            if getattr(sys,'frozen',False):
+                from types import SimpleNamespace
+                flags=service_flags(SimpleNamespace(database=database,canvas_core=Path(sys.executable).with_name('atlas-core')))
+                if not flags['tools']:raise ValueError('Инструменты выключены на этом Mac.')
+                if request.get('name')=='mark_comment_ready' and not flags['discussions']:
+                    raise ValueError('Обсуждения выключены на этом Mac.')
+            result=library_mcp.run_write(database,request,personal_backups=flags.get('backups',True))
+            response={'result':result}
+        except (ValueError,OSError,sqlite3.Error,KeyError,TypeError) as err:
+            response={'error':str(err)}
+        sys.stdout.buffer.write(encoded(response))
+    elif sys.argv[1:2]==['tools']:
         if not getattr(sys,'frozen',False):sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
         import team_tools
         team_tools.main(sys.argv[2:])

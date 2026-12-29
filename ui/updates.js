@@ -145,7 +145,9 @@
     const check=button('au-check','Проверить обновления',()=>start('check'));
     const checked=node('div','au-last');
     const controls=node('div','au-controls');
-    controls.append(checked,check);
+    const plugins=button('au-plugins','',()=>send('plugins'));
+    plugins.dataset.noI18n='';
+    controls.append(checked,plugins,check);
     const error=node('p','au-error');error.setAttribute('role','alert');
     const release=button('au-release','Выпуск на GitHub',()=>send('release'));
     release.append(mark('link'));
@@ -196,6 +198,7 @@
         versions.title=String(build);
       }
       check.disabled=!!(checking||installing);
+      plugins.textContent=window.atlasLanguage.lang==='en'?'Plugins…':'Плагины…';
       check.textContent=checking?'Проверяем обновления…':'Проверить обновления';
       if(inPreferences){
         automatic.disabled=betaEnabled.disabled=!ready||check.disabled;

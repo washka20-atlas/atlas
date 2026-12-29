@@ -1,7 +1,7 @@
 'use strict';
 window.createTeamChat=function (root,ui) {
   const {call,button,current,raw,dialog,selectTab,preferences}=ui;
-  const panel=byId('teamPanel');
+  const panel=byId('teamPanel'),{services}=window.atlasScope;
   const board=()=>current();
   const api=(action,body={})=>call(action,{board:board(),...body});
   const stack=(...nodes)=>{const div=el('div','at-vstack');div.append(...nodes);return div;};
@@ -23,7 +23,7 @@ window.createTeamChat=function (root,ui) {
   };
   let thread='',tab='chat',cached='',anchor,waiting=false,focusAt='',before=[],state={feed:[],jobs:[],models:[]};
   let viewBoard=board(),lastRead=0,moreBefore=true,detached=false,attached=false,earlierTarget;
-  let filter='all',mainFilter='all';
+  let filter='all',mainFilter='all',savedFilter='',suspended;
   function time(at) {return new Date(at).toLocaleTimeString(document.documentElement.lang,{hour:'2-digit',minute:'2-digit'});}
   function label(name,input){
     const l=el('label','at-field',name);input.setAttribute('aria-label',name);l.append(input);return l;
@@ -108,7 +108,7 @@ window.createTeamChat=function (root,ui) {
     if(!window.atlasCanvas.focus(a.id,a.selector))tell('Элемент не найден в этой версии экрана.');
     if(innerWidth<830&&!panel.hidden)byId('teamToggle').click();
   }
-  const bindMentions=input=>window.bindAtlasMentions(input,()=>state,raw,()=>settings('helpers'));
+  const bindMentions=input=>window.bindAtlasMentions(input,()=>state,raw,()=>{if(services.ask)settings('helpers');});
   const picker=bindMentions(message);
   const askDraft=()=>askDialog('reply',{...picker.read(),draft:message.value});
   const checkpoint='Экран изменится на месте. Атлас сохранит исходник в истории, даже если автокопии выключены.';
@@ -122,7 +122,7 @@ window.createTeamChat=function (root,ui) {
     e.preventDefault();if(waiting||!message.value.trim()||!editable())return;
     const value=message.value,key=draftKey();
     const picked=picker.read();
-    if(picked.ambiguous||picked.targets.length)return askDialog('reply',{...picked,draft:value});
+    if(services.ask&&(picked.ambiguous||picked.targets.length))return askDialog('reply',{...picked,draft:value});
     waiting=true;send.disabled=true;
     try{
       const answer=await api('message',{text:value,thread,anchor,detached:!anchor});
@@ -134,6 +134,7 @@ window.createTeamChat=function (root,ui) {
     }catch(err){tell(err.message);message.focus();}
     finally{waiting=false;updateSend();}
   }
+  let applyComposer;
   function renderComposer(){
     message.placeholder='Написать команде…';message.rows=1;message.maxLength=16000;
     message.setAttribute('aria-label','Сообщение команде');send.setAttribute('aria-label','Отправить сообщение');
@@ -152,27 +153,39 @@ window.createTeamChat=function (root,ui) {
     scroller.setAttribute('role','region');
     filters.setAttribute('role','group');filters.setAttribute('aria-label','Фильтр сообщений');
     for(const [key,name] of Object.entries({all:'Все',people:'Люди',assistants:'Помощники'})){
-      const option=button(name,()=>{if(filter!==key){filter=key;render(true);}});
+
+      const option=button(name,()=>{savedFilter='';if(filter!==key){filter=key;render(true);}});
       option.value=key;filters.append(option);
     }
-    root.append(threadBar,filters,scroller,status,composer);restore();
+    root.append(threadBar,filters,scroller,status,composer);
+    applyComposer=()=>{
+      mention.hidden=ask.hidden=!services.ask;
+      choose.hidden=!services.tasks;
+      filters.lastElementChild.hidden=!services.tasks;
+      if(!services.tasks&&filter==='assistants'){savedFilter=filter;filter='all';}
+      else if(services.tasks&&savedFilter){filter=savedFilter;savedFilter='';}
+      composer.hidden=filters.hidden=!services.discussions||tab==='jobs';
+    };
+    applyComposer();restore();
   }
   function more() {
-    const modal=dialog('Действия обсуждения'),list=el('div','at-vstack');
-    function option(name,fn){list.append(pill(name,()=>{modal.close();return fn();}));}
+    const modal=dialog('Действия обсуждения','','discussions tasks'),list=el('div','at-vstack');
+    function option(name,fn,key='tasks'){
+      list.append(window.atlasScope.serviceControl(key,pill(name,()=>{modal.close();return fn();})));
+    }
     if(anchor){
-      option('Предложить вариант экрана',()=>askDialog('variant',{...picker.read(),draft:message.value}));
+      option('Предложить вариант экрана',()=>askDialog('variant',{...picker.read(),draft:message.value}),'ask');
       option('Выбрать или вернуть вариант',()=>decisionDialog(anchor));
     }
     option('Записать решение',()=>decisionDialog(null));
-    option('Выдать доступ на одно задание',()=>toolDialog());
-    option('Подключить помощника',()=>settings('helpers'));
-    option('Права на этом Mac',()=>settings('access'));
-    if(thread)option('Автоучастие в обсуждении',()=>settings('auto',thread));
+    option('Выдать доступ на одно задание',()=>toolDialog(),'tools');
+    option('Подключить помощника',()=>settings('helpers'),'ask');
+    option('Права на этом Mac',()=>settings('access'),'ask');
+    if(thread)option('Автоучастие в обсуждении',()=>settings('auto',thread),'ask');
     modal.append(list);modal.showModal();
   }
   function resolveConflict(event,issue) {
-    const modal=dialog('Сравнение изменений');
+    const modal=dialog('Сравнение изменений','','team');
     modal.append(raw(issue.key,'h3'));
     for(const [field,title] of [['ours','Моя версия'],['theirs','Версия коллеги']]){
       if(!(field in issue))continue;
@@ -199,8 +212,8 @@ window.createTeamChat=function (root,ui) {
     const canRetry=editable()&&job.executor===state.actor&&job.finished&&job.state!=='completed'&&job.task!=='tool';
     const repeat=()=>askDialog(job.task,{targets:[job.model],text:question,anchor:target,thread:origin,placement,
       retryMaterials:!!(materials?.attachment||materials?.neighbors)});
-    if(retry&&canRetry)return repeat();
-    const modal=dialog('Задание'),stacked=el('div','at-vstack'),problem=warn();
+    if(services.ask&&retry&&canRetry)return repeat();
+    const modal=dialog('Задание','','tasks'),stacked=el('div','at-vstack'),problem=warn();
     stacked.append(raw(job.label,'h3'),raw(question,'p'),el('p','at-hint',job.step));
     if(initiator)stacked.append(row(hint('Инициатор'),initiator==='Этот Mac'?hint(job.actor===state.actor?'Вы':'Коллега'):raw(initiator)));
     if(mode==='consensus'&&job.state==='permission')stacked.append(hint('Разрешение действует на все этапы этого ответа, до трёх вызовов на одну модель.'));
@@ -244,12 +257,15 @@ window.createTeamChat=function (root,ui) {
     if(job.executor===state.actor&&job.state==='permission'){
       if(inplace)stacked.append(hint(checkpoint));
       action('Отклонить','decline');
-      if(stamp)action(inplace?'Разрешить правку на месте':mode==='consensus'?'Разрешить этот запрос':'Разрешить один раз','approve');
+      if(stamp){
+        action(inplace?'Разрешить правку на месте':mode==='consensus'?'Разрешить этот запрос':'Разрешить один раз','approve');
+        window.atlasScope.serviceControl(job.task==='tool'?'tools':'ask',controls.lastElementChild);
+      }
     }else if(!job.finished){
       if(job.state!=='cancelling'&&(job.executor===state.actor||job.actor===state.actor))action('Отменить задание','cancel');
       if(job.task==='tool'&&job.actor===state.actor)action('Отозвать доступ','tool_revoke');
     }else if(canRetry){
-      controls.append(pill('Повторить запрос',()=>{modal.close();repeat();}));
+      controls.append(window.atlasScope.serviceControl('ask',pill('Повторить запрос',()=>{modal.close();repeat();})));
     }
     if(editable()&&!job.finished){
       const extra=el('details','at-source'),field=el('textarea');
@@ -264,13 +280,13 @@ window.createTeamChat=function (root,ui) {
       });
       extra.append(el('summary','','Добавить уточнение'),stack(hint('Команда увидит его в чате и истории задания. Текущий запрос останется прежним.'),
         label('Уточнение к заданию',field),submit));
-      stacked.append(extra);
+      stacked.append(window.atlasScope.serviceControl('discussions',extra));
     }
     stacked.append(problem,controls);modal.append(stacked);modal.showModal();
   }
   async function decisionDialog(a){
     const version=a?await api('anchor',{anchor:a}):null;
-    const view=dialog('Решение команды');
+    const view=dialog('Решение команды','','tasks');
     if(a?.version&&version.version!==a.version){
       view.append(hint('Редакция изменилась. Сначала сравните с вариантом из обсуждения.'),pill('Сравнить',()=>{view.close();return showAnchor(a);}));
       view.showModal();return;
@@ -290,12 +306,13 @@ window.createTeamChat=function (root,ui) {
     }
     if(a){
       view.append(hint(state.rules.accept==='both'?'Для выбора варианта нужны два голоса.':'Права определяют правила проекта.'));
-      add('Утвердить вариант','accept');add('Вернуть с пояснением','return');add('Реализовать…','develop');
+      add('Утвердить вариант','accept');add('Вернуть с пояснением','return');if(services.ask&&services.tools)add('Реализовать…','develop');
     }else add('Сохранить решение','record');
     view.append(label('Пояснение',input),feedback,buttons);view.showModal();
   }
   function askDialog(task='reply',event=null) {
-    const view=dialog('Спросить ИИ','at-ask'),models=state.models||[];
+    if(!services.ask)return;
+    const view=dialog('Спросить ИИ','at-ask','assistants tasks'),models=state.models||[];
     // An empty composer attachment is intentional, even if a canvas selection remains.
     const ownSource=event&&Object.hasOwn(event,'anchor');
     let a=ownSource?event.anchor?.id?event.anchor:null:anchor;
@@ -473,8 +490,9 @@ window.createTeamChat=function (root,ui) {
           clearDraft();selection();
         }
         if(filter==='people')filter='all';
-        view.close();await ui.updateBoard();
-        if(sourceBoard!==board())return;
+        if(view.open)view.close();else view.remove();
+        await ui.updateBoard();
+        if(sourceBoard!==board()||!services.ask||window.atlasPagePaused)return;
         if(event?.onSent)return await event.onSent(result);
         if(sourceThread&&(ui.mode()==='chat'||ui.drawer()==='chat')){
           if(thread!==sourceThread)openThread(sourceThread);
@@ -496,7 +514,7 @@ window.createTeamChat=function (root,ui) {
     view.showModal();input.focus();
   }
   function toolDialog(){
-    const view=dialog('Доступ на одно задание'),a=anchor;
+    const view=dialog('Доступ на одно задание','','tasks tools'),a=anchor;
     view.append(a?.id?raw(a.label||a.title||a.id,'h3'):hint('Без экрана'));
     const text=el('textarea');text.rows=3;
     const channel=select({mcp:'MCP',cli:'CLI'},'mcp');
@@ -531,8 +549,9 @@ window.createTeamChat=function (root,ui) {
     before=older.feed.concat(before);moreBefore=older.more;
   }
   function markRead(){
+    if(suspended?.tab===tab)return;
     const latest=state.feed.at(-1)?.seq;
-    if(!latest||lastRead>=latest||filter!=='all'||document.hidden||panel.hidden||tab!=='chat'||!scroller.clientHeight)return;
+    if(window.atlasPagePaused||!services.discussions||!latest||lastRead>=latest||filter!=='all'||document.hidden||panel.hidden||tab!=='chat'||!scroller.clientHeight)return;
     if(scroller.scrollHeight-scroller.clientHeight-scroller.scrollTop>45)return;
     const key=draftKey();
     lastRead=latest;api('read',{seq:latest,thread}).catch(err=>{
@@ -542,12 +561,12 @@ window.createTeamChat=function (root,ui) {
   }
   const entry=id=>[...scroller.children].find(n=>n.dataset.event===id);
   function render(force=false) {
-    if(panel.hidden||tab==='element')return;
+    if(window.atlasPagePaused||panel.hidden||tab==='element'||tab==='jobs'&&!services.tasks||!services.discussions&&tab==='chat')return;
     const next=JSON.stringify([tab,thread,filter,state.feed.at(-1)?.seq,state.jobs.map(j=>[j.updated,j.state]),state.room?.state,state.room?.role,state.models]);
     if(!force&&cached===next)return;
     const last=state.feed.at(-1);
-    const wasBottom=scroller.scrollHeight-scroller.scrollTop<=scroller.clientHeight+30;
-    const previous=scroller.scrollTop;
+    const previous=force?0:scroller.scrollTop;
+    const wasBottom=force||scroller.scrollHeight-previous<=scroller.clientHeight+30;
     const active=document.activeElement;
     const focused=!force&&scroller.contains(active)&&active.closest('.at-message')?.dataset.event;
     const found=!force&&scroller.querySelector('.at-found')?.dataset.event;
@@ -555,20 +574,22 @@ window.createTeamChat=function (root,ui) {
     const jobs=tab==='jobs';
     composer.hidden=filters.hidden=jobs;
     if(jobs){
-      threadBar.append(el('strong','','История заданий'),pill('Права',()=>settings('access')));
+      threadBar.append(el('strong','','История заданий'));
+      if(services.assistants)threadBar.append(pill('Права',()=>settings('access')));
       for(const [title,items] of [['В работе',state.jobs.filter(j=>!j.finished)],['История',state.jobs.filter(j=>j.finished)]]){
         if(!items.length)continue;
         scroller.append(el('h3','',title));for(const job of items)scroller.append(jobNode(job));
       }
-      if(!state.jobs.length)scroller.append(hint('Отправьте вопрос помощнику из чата. Здесь появятся этапы и результат.'));
+      if(!state.jobs.length)scroller.append(hint(services.ask?'Отправьте вопрос помощнику из чата. Здесь появятся этапы и результат.':'Заданий пока нет'));
     }else{
       const shared=!!state.room;
       message.placeholder=shared?'Написать команде…':'Личная заметка…';
       message.setAttribute('aria-label',shared?'Сообщение команде':'Личная заметка');
       audience.textContent=shared?window.atlasScope.kind({board:viewBoard,...state.room}):window.atlasLanguage.t('Только вы');
       audience.title=audience.textContent;
-      threadBar.append(thread?pill('К общему чату',()=>openThread('')):el('strong','','Чат проекта'),
-                       thread?pill('Автоучастие',()=>settings('auto',thread)):pill('Решение',()=>decisionDialog(anchorInfo())));
+      threadBar.append(thread?pill('К общему чату',()=>openThread('')):el('strong','','Чат проекта'));
+      if(thread&&services.ask)threadBar.append(pill('Автоучастие',()=>settings('auto',thread)));
+      if(!thread&&services.tasks)threadBar.append(pill('Решение',()=>decisionDialog(anchorInfo())));
       for(const option of filters.children)option.setAttribute('aria-pressed',String(option.value===filter));
       const events=before.concat(state.feed);
       if(earlierTarget&&events.some(e=>e.id===earlierTarget.id))earlierTarget=null;
@@ -598,7 +619,9 @@ window.createTeamChat=function (root,ui) {
     if(found&&!focusAt)entry(found)?.classList.add('at-found');
     const target=focusAt&&entry(focusAt);
     if(target){target.scrollIntoView({block:'center'});target.classList.add('at-found');focusAt='';}
-    else if(wasBottom||force)scroller.scrollTop=scroller.scrollHeight;
+    else if(suspended?.tab===tab&&suspended.thread===thread&&suspended.viewBoard===viewBoard)
+      restorePosition(suspended);
+    else if(wasBottom)scroller.scrollTop=scroller.scrollHeight;
     else scroller.scrollTop=previous;
     if(last&&!jobs)requestAnimationFrame(markRead);
   }
@@ -611,8 +634,17 @@ window.createTeamChat=function (root,ui) {
   }).observe(scroller);
   scroller.addEventListener('scroll',markRead,{passive:true});
   addEventListener('atlas-language',()=>{picker.close();cached='';render();});
+  function restorePosition(saved){
+    scroller.scrollTop=saved.top;
+    if(saved.typing)message.focus({preventScroll:true});
+  }
   renderComposer();
   return {
+    suspend(){suspended={...this.position(),tab,thread,viewBoard};},
+    servicesChanged(){
+      picker.close();applyComposer();
+      cached='';render();
+    },
     selection,bindMentions,decision:decisionDialog,ask:event=>askDialog(['beside','inplace'].includes(event?.placement)?'variant':'reply',event),job:jobDialog,thread:openThread,
     position:()=>({top:scroller.scrollTop,filter,typing:document.activeElement===message,
       event:scroller.querySelector('.at-found')?.dataset.event}),
@@ -621,8 +653,7 @@ window.createTeamChat=function (root,ui) {
       if(saved?.event)await this.locate(saved.event);
       if(saved){
         if(saved.filter!==filter&&[...filters.children].some(b=>b.value===saved.filter)){filter=saved.filter;render(true);}
-        scroller.scrollTop=saved.top;
-        if(saved.typing)message.focus({preventScroll:true});
+        restorePosition(saved);
       }
     },
     askSelection:()=>askDialog('reply',{anchor:anchorInfo(),text:''}),
@@ -634,6 +665,8 @@ window.createTeamChat=function (root,ui) {
       }
       if(state.room?.role!==next.room?.role||state.room?.state!==next.room?.state)picker.close();
       state=next;render();
+      // Restore both the cached view and the first fresh page after a disabled / empty feed.
+      if(suspended&&(suspended.tab==='jobs'?services.tasks:services.discussions))suspended=null;
     },
     async locate(id){
       if(!id)return;

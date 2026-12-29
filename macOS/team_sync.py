@@ -8,7 +8,11 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import blob_transfer
+import delivery
 import direct
+import download_control
+import peer_network
 from internet_link import Internet
 import projects
 import pull_cache
@@ -32,9 +36,14 @@ class Sync:
     def __init__(self, team):
         self.team=team
         self.store=team.store
+        self.stopped=threading.Event()
         self.vault=self.store.vault
         self.direct=None
-        self.internet=Internet(self.store)
+        self.internet=Internet(self.store,active=team.enabled('team'))
+        self.blobs=blob_transfer.Transfers(self)
+        self.downloads=download_control.Controls(self)
+        self.reports=delivery.Reports(self)
+        self.network=peer_network.Network(self.internet,self.reports)
         self.threads={}
         self.lock=threading.Lock()
         self.status={}
@@ -43,7 +52,6 @@ class Sync:
         self.outgoing={}
         self.clients={}
         self.announced=set()
-        with self.store.db() as db:pull_cache.initialize(db)
 
     saved=staticmethod(pull_cache.saved)
     discard=staticmethod(pull_cache.discard)
@@ -58,21 +66,41 @@ class Sync:
             boards=[bid for bid,state in db.execute('SELECT board,state FROM team_rooms') if state in LIVE]
         for board in boards:self.wake(board)
 
+    @property
+    def stopping(self):
+        return self.stopped.is_set() or self.store.stopping.is_set()
+
     def close(self):
-        self.store.stopping.set()
+        with self.lock:
+            self.stopped.set()
+            workers=list(self.threads.values())
         self.store.notify()
-        if self.direct:self.direct.stop()
+        self.internet.enabled=False
+        with self.downloads.lock:
+            for download in self.downloads.requests.values():download.interrupt()
+        if self.direct:
+            self.direct.stop()
+            self.direct=None
+        self.blobs.stop()
         self.internet.close()
+        if not self.store.stopping.is_set():
+            end=time.monotonic()+1.5
+            for worker in workers:worker.join(max(0,end-time.monotonic()))
+        self.status.clear()
+        self.outgoing.clear()
 
     def wake(self,board):
+        if not self.team.enabled('team'):return
         with self.lock:
+            if self.stopping:return
             old=self.threads.get(board)
             if not old or not old.is_alive():
-                run=threading.Thread(target=self.worker,args=(board,),daemon=True)
+                run=threading.Thread(target=self.worker,args=(board,),daemon=True,name='atlas-sync-room')
                 self.threads[board]=run
                 run.start()
 
     def client(self,url,pin=None,create=False):
+        require(not self.stopping and self.team.enabled('team'),'Команда выключена на этом Mac.')
         with self.store.db(create) as db:
             row=db.execute('SELECT * FROM team_servers WHERE url=?',(url,)).fetchone()
             if row:
@@ -128,6 +156,7 @@ class Sync:
 
     def stop_internet(self):
         self.internet.close(pause=True)
+        self.blobs.stop()
         with self.store.db(False) as db:
             for bid, in db.execute("SELECT board FROM team_rooms WHERE server LIKE 'iroh://%'"):
                 self.set_status(bid,'offline','Пробный обмен через интернет выключен на этом Mac.','disabled')
@@ -137,13 +166,14 @@ class Sync:
         return {'ok':True}
 
     def can_reconnect(self,info,issue):
+        if download_control.paused(info):return False
         url=info['server']
         if issue=='paused':
-            return (info['state'] in ('receiving','active') and not self.store.stopping.is_set()
+            return (info['state'] in ('receiving','active') and not self.stopping
                     and (not url.startswith('iroh://') or self.internet.enabled))
         return (issue in TRANSIENT and info['role']!='owner' and info['state'] in ('pending','receiving','active')
                 and url.startswith('iroh://') and url!=self.internet.url and self.internet.enabled
-                and not self.store.stopping.is_set()
+                and not self.stopping
                 and time.monotonic()-self.internet.last_reset.get(url,float('-inf'))>=3)
 
     def reconnect(self,board):
@@ -195,6 +225,9 @@ class Sync:
         role=args.get('role','editor')
         require(role in transport.ROLES,'Выберите роль участника.')
         server=text(args['server'],512)
+        fast=args.get('blobs',False)
+        require(type(fast) is bool and (not fast or server.startswith('iroh://')),
+                'Для ускоренной передачи выберите связь через интернет.')
         with self.store.db(False) as db:
             auth=db.execute('SELECT * FROM team_servers WHERE url=? AND owner=1',(server,)).fetchone()
             require(auth,'Сначала привяжите сервер командой make pair.')
@@ -216,6 +249,7 @@ class Sync:
                 comments=args.get('include_comments') is True
                 history=args.get('include_history') is True
                 filtered=public_snapshot(snap,notes,comments,history)
+                if fast:save_local(db,'blobs:'+board,True)
                 install_snapshot(db,board,filtered)
                 save_local(db,'source:'+board,original)
                 if history:
@@ -227,18 +261,21 @@ class Sync:
                 db.execute("""INSERT INTO team_rooms(board,project,server,owner,role,state,share_notes,
                               share_comments,share_history) VALUES(?,?,?,?,'owner','inviting',?,?,?)""",
                            (board,project,server,identity,notes,comments,history))
-            db.execute("UPDATE team_rooms SET invite=?,peer_role=?,pending='',state='inviting' WHERE board=?",
+            else:
+                fast=local(db,'blobs:'+board,False)
+            db.execute("UPDATE team_rooms SET invite=?,peer_role=?,pending='',stage='',state='inviting' WHERE board=?",
                        (self.vault.seal(invite),role,board))
         client.call('invite',project=project,invite=invite,role=role)
         with self.store.db() as db:
             db.execute("UPDATE team_rooms SET state='invited' WHERE board=?",(board,))
         self.wake(board)
         self.store.notify()
-        return {'link':transport.invite_link(server,project,invite,identity,role,auth['pin']),
+        return {'link':transport.invite_link(server,project,invite,identity,role,auth['pin'],fast),
                 'board':board,'path':board_url(board)}
 
     def join(self,raw,consent=False):
         data=transport.parse_invite(raw)
+        fast=data.get('blobs',False)
         project=data['project']
         board=PREFIX+project
         internet=data['url'].startswith('iroh://')
@@ -260,9 +297,10 @@ class Sync:
             db.execute("""INSERT OR REPLACE INTO team_rooms(board,project,server,owner,peer,role,
                        peer_role,invite,state) VALUES(?,?,?,?,?,?,'owner',?,'pending')""",
                        (board,project,data['url'],data['owner'],data['owner'],data['role'],self.vault.seal(data['invite'])))
+            save_local(db,'blobs:'+board,fast)
         self.wake(board)
         self.store.notify()
-        return dict(board=board,words=transport.words(project,data['invite'],data['owner'],identity))
+        return dict(board=board,words=transport.words(project,data['invite'],data['owner'],identity,fast))
 
     def release_guest(self,url):
         if not url.startswith('iroh://'):return
@@ -280,11 +318,16 @@ class Sync:
                 peer=info['pending']
                 require(peer and info['state'] in ('invited','confirming') and peer==args['device'],
                         'Заявка на доступ изменилась.')
-                require(transport.words(info['project'],self.vault.open(info['invite']),info['owner'],peer)==args['words'],
+                fast=local(db,'blobs:'+board,False)
+                require(transport.words(info['project'],self.vault.open(info['invite']),info['owner'],peer,fast)==args['words'],
                         'Слова не совпали. Отклоните приглашение.')
                 params['device']=peer
                 # Preflight the snapshot before granting any access.
-                self.initial(db,info)
+                if info['state']!='confirming':
+                    if fast:self.blobs.prepare(db,board,self.initial(db,info),info['stage']==transport.ZSTD)
+                    else:self.initial(db,info)
+                if fast and local(db,'blob-out:'+board,{}).get('codec')==transport.ZSTD:
+                    params['require_zstd']=True
                 db.execute("UPDATE team_rooms SET state='confirming' WHERE board=?",(board,))
             elif action=='revoke':
                 require(info['state']=='active' and info['peer'],'Участник не подключён.')
@@ -293,18 +336,40 @@ class Sync:
                 require(info['state'] in ('inviting','invited','confirming'),'Приглашение уже закрыто.')
             else:raise ValueError('Неизвестная команда.')
         client=self.client(info['server'])
-        client.call(action,**params)
+        try:
+            client.call(action,**params)
+        except transport.RelayError as exc:
+            # A second join from 0.4.8 may have replaced the capabilities during preparation.
+            if params.get('require_zstd') and exc.status==409:
+                with self.store.db() as db:
+                    current=room(db,board)
+                    if current and current['state']=='confirming' and current['pending']==params['device']:
+                        self.blobs.clear(db,board)
+                        db.execute("UPDATE team_rooms SET state='invited',stage='',pending='' WHERE board=?",(board,))
+                        self.store.notify()
+            raise
         if action=='accept':
             self.status_for(board,client,client.call('status',project=info['project']))
         elif action=='reject':
+            if info['state']=='confirming':
+                status=client.call('status',project=info['project'])
+                if status['member']:
+                    require(status['member']==info['pending'],'Участник изменился.')
+                    client.call('revoke',project=info['project'],device=info['pending'])
+                    self.deactivate(board)
+                    return {'ok':True}
             with self.store.db() as db:
-                db.execute("UPDATE team_rooms SET state='inviting',invite=NULL,pending='' WHERE board=?",(board,))
+                self.blobs.clear(db,board)
+                db.execute("UPDATE team_rooms SET state='inviting',invite=NULL,pending='',stage='' WHERE board=?",(board,))
         else:self.deactivate(board)
         self.store.notify()
         return {'ok':True}
 
     def initial(self,db,info):
         board=info['board']
+        fast=local(db,'blobs:'+board,False)
+        limit=transport.MAX_SNAPSHOT if fast else transport.MAX_EVENT
+        error=blob_transfer.LIMIT if fast else 'Проект больше 64 МиБ. Выберите меньше версий.'
         snap=public_snapshot(snapshot(db,self.team.root,board),info['share_notes'],True)
         history=[]
         for v in projects.versions(db,board):
@@ -317,12 +382,12 @@ class Sync:
         if recent:
             for _,_,raw in pin_rows(db,board,recent[0]['seq']):
                 size+=len(raw)
-                require(size<=transport.MAX_EVENT,'Проект больше 64 МиБ. Выберите меньше версий.')
+                require(size<=limit,error)
                 older.append(json.loads(raw))
         payload=dict(kind='snapshot',snapshot=snap,history=history,feed=older+recent,
                      name=local(db,'profile',{}).get('name','Этот Mac'),notes=bool(info['share_notes']),
                      rules=local(db,'rules:'+board,{}),ballots=self.team.initial_ballots(db,info,snap['package']))
-        require(len(packed(payload))<=transport.MAX_EVENT,'Проект больше 64 МиБ. Выберите меньше версий.')
+        require(len(packed(payload))<=limit,error)
         return payload
 
     def deactivate(self,board):
@@ -333,6 +398,7 @@ class Sync:
             db.execute("UPDATE team_rooms SET state=?,invite=NULL,pending='' WHERE board=?",(state,board))
             db.execute('DELETE FROM team_parts WHERE board=?',(board,))
             self.discard(board,db)
+            self.blobs.clear(db,board)
             save_local(db,'remote-models:'+board,[])
             self.team.jobs.stop_board(db,board,False)
         self.release_guest(info['server'])
@@ -348,6 +414,7 @@ class Sync:
 
     def status_for(self,board,client,r):
         with self.store.db() as db:
+            if self.stopping:return False
             info=room(db,board)
             if not info or info['state'] not in LIVE:return False
             require(info['owner']==r['owner'],'Владелец проекта сменился.')
@@ -356,7 +423,9 @@ class Sync:
                 return False
             require(info['role']==r['role'],'Права проекта изменились.')
             if r['epoch']!=info['epoch'] or info['cursor']>r['latest']:
-                db.execute("UPDATE team_rooms SET state='revoked' WHERE board=?",(board,))
+                db.execute("UPDATE team_rooms SET state='revoked',invite=NULL,pending='' WHERE board=?",(board,))
+                self.blobs.clear(db,board)
+                db.execute('DELETE FROM team_parts WHERE board=?',(board,))
                 self.discard(board,db)
                 self.team.jobs.stop_board(db,board,False)
                 self.store.notify()
@@ -364,16 +433,18 @@ class Sync:
             if info['role']=='owner':
                 if r['member'] and info['state']=='confirming':
                     require(r['member']==info['pending'] and info['peer_role']==r['member_role'],'Подтвердите новый Mac.')
-                    db.execute("""UPDATE team_rooms SET state='active',peer=?,pending='',invite=NULL
+                    db.execute("""UPDATE team_rooms SET state='active',peer=?,pending='',invite=NULL,stage=''
                                   WHERE board=?""",(r['member'],board))
-                    self.store.queue(db,board,self.initial(db,info))
+                    snapshot_event=self.blobs.publish(db,board) if local(db,'blobs:'+board) else self.initial(db,info)
+                    self.store.queue(db,board,snapshot_event)
                     self.announce(db,board)
                     self.store.notify()
                     return True
                 if info['state'] in ('inviting','invited','confirming'):
                     require(not r['member'],'Неизвестный участник.')
-                    if r['pending']!=info['pending']:
-                        db.execute('UPDATE team_rooms SET pending=? WHERE board=?',(r['pending'],board))
+                    codec=transport.ZSTD if r['pending'] and r.get('pending_zstd') is True else ''
+                    if (r['pending'],codec)!=(info['pending'],info['stage']):
+                        db.execute('UPDATE team_rooms SET pending=?,stage=? WHERE board=?',(r['pending'],codec,board))
                         self.store.notify()
                     return False
                 require(r['member']==info['peer'],'Участник изменился.')
@@ -400,7 +471,7 @@ class Sync:
             store_event(db,board,item)
         save_local(db,'rules:'+board,self.team.rules(event.get('rules',{})))
         self.team.install_ballots(db,info,snap['package'],event.get('ballots',[]))
-        db.execute("""UPDATE team_rooms SET state='active',peer_name=?,share_notes=? WHERE board=?""",
+        db.execute("""UPDATE team_rooms SET state='active',stage='',peer_name=?,share_notes=? WHERE board=?""",
                    (text(event['name'],80),event.get('notes') is True,board))
         self.announce(db,board)
 
@@ -429,11 +500,18 @@ class Sync:
                     except ValueError as exc:
                         if record:raise transport.RelayError('protocol') from exc
                         raise
-                    if obj['kind']=='snapshot':self.install(db,info,obj)
+                    if obj['kind']=='blob-snapshot':
+                        self.blobs.accept(db,info,obj)
+                        state='installing'
+                    elif obj['kind']=='snapshot':
+                        self.install(db,info,obj)
+                        state='applied'
                     else:
                         require(info['state']=='active' and info['peer_role']!='viewer','Нет прав на изменения.')
-                        if not receive_edit(self.store,db,self.team.root,board,info['peer'],obj):
-                            self.team.remote(db,info,obj)
+                        state=receive_edit(self.store,db,self.team.root,board,info['peer'],obj)
+                        if state is None:state=self.team.remote(db,info,obj)
+                    if state is not None:
+                        delivery.incoming(db,info,packet,state)
                     db.execute('DELETE FROM team_parts WHERE board=? AND group_id=?',(board,part['group']))
         else:
             require(packet['device']==self.store.actor(db,board),'Пакет от неизвестного отправителя.')
@@ -454,6 +532,7 @@ class Sync:
             self.store.debug.record('sync','pull','failed',exc=exc,seq=packet['seq'],after=info['cursor'],code='apply')
             db.execute('INSERT INTO team_rejected(board,seq,body) VALUES(?,?,?)',
                        (info['board'],packet['seq'],packed(packet)))
+            delivery.incoming(db,info,packet,'blocked')
             db.execute('UPDATE team_rooms SET cursor=? WHERE board=?',(packet['seq'],info['board']))
             store_event(db,info['board'],dict(kind='rejected',actor=info['peer'],name='Атлас',
                         id=uid(),at=now(),text='Изменение не применено. Сохранены исходный пакет и локальная версия.'))
@@ -461,18 +540,26 @@ class Sync:
             db.execute('RELEASE receive_packet')
 
     def transfer(self,board,client,action,**params):
-        key=(board,action)
+        key=(board,action,object())
         download=params.get('download')
         next_update=time.monotonic()+PROGRESS_DELAY
+        last_time=time.monotonic()
+        last_size=download.offset if download else 0
 
         def update(size,total):
-            nonlocal next_update
+            nonlocal next_update,last_size,last_time
+            if self.stopping:raise download_control.Interrupted()
             now=time.monotonic()
             if now<next_update or size==total:return
             next_update=now+PROGRESS_INTERVAL
             details=dict(direction=action,bytes=size,total=total)
             if download:
                 details.update(seq=download.after+1,after=download.after,offset=download.offset,latest=download.latest)
+                if getattr(client,'guest',None):
+                    route=self.network.current(board) or {}
+                    details.update(rx_bps=int(max(0,size-last_size)/max(.001,now-last_time)),
+                                   route=route.get('route','unknown'),rtt_ms=route.get('rtt_ms'))
+                    last_size,last_time=size,now
             if key not in self.progress:
                 self.store.debug.record('sync',action,'progress',**details)
             with self.store.changed:
@@ -487,12 +574,15 @@ class Sync:
 
     def transferring(self,board):
         with self.store.changed:
-            return self.progress.get((board,'pull')) or self.progress.get((board,'push'))
+            for direction in ('pull','push'):
+                for (target,action,*_),details in reversed(self.progress.items()):
+                    if target==board and action==direction:return details
+            return None
 
     def deliver(self,board,client,project,done):
         changed=False
         for _ in range(32):
-            if done.is_set() or self.store.stopping.is_set():break
+            if done.is_set() or self.stopping:break
             with self.store.db(False) as db:
                 info=room(db,board)
                 packet=db.execute('SELECT op,data FROM team_outbox WHERE board=? ORDER BY seq LIMIT 1',(board,)).fetchone()
@@ -500,29 +590,78 @@ class Sync:
             if not packet or not info or info['state']!='active':break
             ack=self.transfer(board,client,'push',project=project,op=packet[0],epoch=info['epoch'],body=packet[1])
             with self.store.db() as db:
-                db.execute('DELETE FROM team_outbox WHERE board=? AND op=?',(board,packet[0]))
+                if self.stopping:return
+                if db.execute('DELETE FROM team_outbox WHERE board=? AND op=?',(board,packet[0])).rowcount:
+                    delivery.accepted(db,info,packet[0],ack['seq'])
             self.store.debug.record('sync','push','done',seq=ack['seq'],total=len(packet[1]))
             changed=True
         if changed:self.store.notify()
 
+    def install_blob(self,info,client,pending,download):
+        board=info['board']
+        try:
+            snapshot,result=self.blobs.fetch(board,pending,download)
+            if self.stopping or not self.internet.enabled:return False
+            # Membership can change during a long download. Never install on a stale grant.
+            if not self.status_for(board,client,client.call('status',project=info['project'])):return False
+            with self.store.db() as db:
+                current=room(db,board)
+                if (not download_control.unchanged(info,current) or current['state']!='receiving' or self.trashed(db,board)
+                        or pending!=local(db,'blob-in:'+board) or not self.internet.enabled):return False
+                self.install(db,current,snapshot)
+                delivery.installed(db,current)
+                save_local(db,'blob-result:'+board,result)
+                save_local(db,'blob-receipt:'+board,pending['hash'])
+                db.execute('DELETE FROM team_local WHERE k=?',('blob-in:'+board,))
+            self.blobs.discard(board)
+            self.store.notify()
+            return True
+        except ValueError as exc:
+            if not isinstance(exc,transport.RelayError):exc.sync_code='install'
+            raise
+
+    def blob_receipt(self,board,client,project):
+        with self.store.db(False) as db:
+            digest=local(db,'blob-receipt:'+board)
+            if not digest:return
+            result=local(db,'blob-result:'+board)
+            notice=dict(kind='blob-applied',hash=digest,route=result['route'],resumed=result['resumed'])
+            info=room(db,board)
+            if not info or info['state']!='active':return
+            body=transport.pack_presence(self.vault.seed(db),info['peer'],project,info['epoch'],notice)
+        client.call('presence',project=project,epoch=info['epoch'],body=body)
+
     def pull(self,board,client,project):
-        while not self.store.stopping.is_set():
+        while not self.stopping:
             with self.store.db(False) as db:
                 info=room(db,board)
                 if not info or info['state'] not in ('active','receiving') or self.trashed(db,board):return
+                pending=info['state']=='receiving' and local(db,'blob-in:'+board)
                 download=pull_cache.Download(self.store,db,info)
+            if pending:
+                with self.downloads.watch(info,download):
+                    if not self.install_blob(info,client,pending,download):return
+                self.blob_receipt(board,client,project)
+                continue
             try:
-                response=self.transfer(board,client,'pull',project=project,after=info['cursor'],download=download)
+                with self.downloads.watch(info,download):
+                    response=self.transfer(board,client,'pull',project=project,after=info['cursor'],download=download)
                 if not response['events']:
                     if response['latest']!=info['cursor']:raise transport.RelayError('protocol')
                     return
                 with self.store.db() as db:
                     current=room(db,board)
-                    if (not current or current['state'] not in ('active','receiving') or self.trashed(db,board)
-                            or (current['project'],current['epoch'])!=(project,info['epoch'])):return
+                    if self.stopping or not download_control.unchanged(info,current) or self.trashed(db,board):
+                        raise download_control.Interrupted()
                     for packet in response['events']:
                         self.replay(db,room(db,board),packet,bool(download.key))
+                        if info['state']=='receiving' and local(db,'blob-in:'+board):
+                            pending=True
+                            break
                     if download.key:self.discard(board,db)
+            except download_control.Interrupted:
+                download.checkpoint()
+                raise
             except transport.RelayError as exc:
                 if exc.code in TRANSIENT:download.checkpoint()
                 exc.sync_after,exc.sync_offset,exc.sync_total=download.after,download.offset,download.total
@@ -530,6 +669,7 @@ class Sync:
                     download.reset()
                 raise
             self.store.notify()
+            if pending:continue
             self.store.debug.record('sync','pull','done',after=info['cursor'],seq=response['events'][-1]['seq'],
                                     latest=response['latest'],offset=download.offset,total=download.total)
             if response['events'][-1]['seq']>=response['latest']:return
@@ -537,38 +677,70 @@ class Sync:
     def sending(self,board,client,current,seed,done,failures):
         project=current['project']
         updated=0
+        report_at=0 if current['server'].startswith('iroh://') else None
+        delivery_at=0 if getattr(client,'delivery_reports',False) else None
+        sent=None
         try:
             with client.sending():
-                while not done.is_set() and not self.store.stopping.is_set():
+                while not done.is_set() and not self.stopping:
                     with self.store.changed:
-                        self.store.changed.wait_for(lambda:done.is_set() or self.store.stopping.is_set() or
-                            self.store.serial!=updated or board in self.outgoing)
-                        if done.is_set() or self.store.stopping.is_set():return
+                        wake_at=min((t for t in (report_at,delivery_at) if t is not None),default=None)
+                        self.store.changed.wait_for(lambda:done.is_set() or self.stopping or
+                            self.store.serial!=updated or board in self.outgoing,
+                            timeout=None if wake_at is None else max(0,wake_at-time.monotonic()))
+                        if done.is_set() or self.stopping:return
                         serial=self.store.serial
                         cursor=self.outgoing.pop(board,None)
-                    if serial!=updated:
+                    changed=serial!=updated
+                    if changed:
                         self.deliver(board,client,project,done)
                         updated=serial
+                    if delivery_at is not None and (changed or time.monotonic()>=delivery_at) and not done.is_set():
+                        due=time.monotonic()>=delivery_at
+                        report=self.reports.send(current,client,seed,None if due else sent)
+                        if report or due:
+                            sent=report
+                            delivery_at=time.monotonic()+delivery.PERIOD
                     if cursor and time.monotonic()-cursor[0]<2 and not done.is_set():
                         body=transport.pack_presence(seed,current['peer'],project,current['epoch'],cursor[1])
                         client.call('presence',project=project,epoch=current['epoch'],body=body)
+                    if report_at is not None and time.monotonic()>=report_at:
+                        if current['state']!='active':
+                            with self.store.db(False) as db:current=room(db,board)
+                        if current and current['state'] in ('active','receiving') and not download_control.paused(current):
+                            try:self.network.send(current,client,seed)
+                            except transport.RelayError:pass
+                        report_at=time.monotonic()+peer_network.PERIOD
+        except download_control.Interrupted:
+            return
         except (ValueError,TypeError,KeyError,AttributeError,sqlite3.Error,OSError,IndexError) as error:
             error.sync_action='push'
             failures.append(error)
 
     def connected(self,board,client,project):
+        if self.stopping:return
         # Subscribe before pulling, so no change can fall into the gap.
         with client.stream(project) as stream:
-            self.pull(board,client,project)
-            self.set_status(board,'online','')
+            self.network.connected(board,client)
+            self.blobs.serve(board)
+            self.blob_receipt(board,client,project)
             with self.store.db(False) as db:
                 current=room(db,board)
+                if not current or current['state'] not in LIVE or download_control.paused(current):return
                 seed=self.vault.seed(db)
+            if current['state']=='active':
+                self.pull(board,client,project)
+            if self.stopping:return
             done,failures=threading.Event(),[]
             sender=threading.Thread(target=self.sending,args=(board,client,current,seed,done,failures),
                                     name='atlas-send',daemon=True)
             sender.start()
-            try:self.listen(board,client,current,seed,stream,failures)
+            try:
+                if current['state']=='receiving':
+                    self.network.pull(current,client,seed,stream,self.pull)
+                if self.stopping:return
+                self.set_status(board,'online','')
+                self.listen(board,client,current,seed,stream,failures)
             finally:
                 done.set()
                 with self.store.changed:self.store.changed.notify_all()
@@ -578,31 +750,66 @@ class Sync:
     def listen(self,board,client,current,seed,stream,failures):
         project=current['project']
         next_check=time.monotonic()+12
+        pulse=time.monotonic()+delivery.PERIOD
         revision=None
-        while not self.store.stopping.is_set():
+        while not self.stopping:
+            self.reports.expire(board)
+            if getattr(client,'delivery_reports',False) and time.monotonic()>=pulse:
+                # The sender's HTTP session may still be uploading a single slow record.
+                if (self.transferring(board) or {}).get('direction')=='push':
+                    self.reports.send(current,client,seed)
+                pulse=time.monotonic()+delivery.PERIOD
             if revision!=self.store.serial:
                 revision=self.store.serial
                 with self.store.db(False) as db:
                     if self.trashed(db,board):return
+                    if current['state']=='receiving':
+                        refreshed=room(db,board)
+                        if not refreshed or refreshed['state'] not in LIVE or download_control.paused(refreshed):return
+                        current=refreshed
             if failures:raise failures[0]
             try:notification=json.loads(stream.recv(timeout=.6))
             except TimeoutError:notification={}
+            if self.stopping:return
             kind=notification.get('type')
             if kind=='presence':
                 if notification.get('device')==current['peer']:
-                    obj=transport.unpack_presence(seed,current['peer'],project,current['epoch'],notification['body'])
-                    self.store.point(board,obj)
+                    try:obj=transport.unpack_presence(seed,current['peer'],project,current['epoch'],notification['body'])
+                    except transport.ExpiredPresence:continue
+                    if obj.get('kind')==peer_network.KIND:
+                        self.network.receive(current,obj)
+                    elif obj.get('kind')==delivery.KIND:
+                        self.reports.receive(current,obj)
+                    elif obj.get('kind')=='blob-confirmed':
+                        with self.store.db() as db:
+                            if obj.get('hash') and local(db,'blob-receipt:'+board)==obj['hash']:
+                                db.execute('DELETE FROM team_local WHERE k=?',('blob-receipt:'+board,))
+                    elif obj.get('kind')=='blob-applied':
+                        with self.store.db() as db:received=self.blobs.receipt(db,board,obj)
+                        if received:
+                            self.blobs.discard(board)
+                            self.store.notify()
+                            reply=transport.pack_presence(seed,current['peer'],project,current['epoch'],
+                                                          dict(kind='blob-confirmed',hash=obj['hash']))
+                            client.call('presence',project=project,epoch=current['epoch'],body=reply)
+                    elif 'kind' not in obj:self.store.point(board,obj)
             elif kind=='event':
                 with self.store.db() as db:
+                    if self.stopping:return
                     info=room(db,board)
-                    if info['state'] not in ('active','receiving'):return
-                    if notification.get('seq')==info['cursor']+1:
+                    if not info or info['state'] not in ('active','receiving') or download_control.paused(info):return
+                    if info['state']=='receiving' and local(db,'blobs:'+board):
+                        next_check=0
+                    elif notification.get('seq')==info['cursor']+1:
                         self.replay(db,info,notification)
                         self.store.notify()
                     elif notification.get('seq',0)>info['cursor']+1:next_check=0
             if kind=='changed' or next_check<=time.monotonic():
                 if not self.status_for(board,client,client.call('status',project=project)):return
-                self.pull(board,client,project)
+                self.blobs.serve(board)
+                self.network.pull(current,client,seed,stream,self.pull)
+                if current['role']!='owner' and next_check<=time.monotonic():
+                    self.blob_receipt(board,client,project)
                 next_check=time.monotonic()+12
 
     def connection(self,board):
@@ -644,6 +851,9 @@ class Sync:
         try:
             client=self.client(info['server'])
             self.status_for(board,client,client.call('status',project=info['project']))
+            if download_control.paused(info) and getattr(client,'delivery_reports',False):
+                with self.store.db(False) as db:seed=self.vault.seed(db)
+                self.reports.send(info,client,seed)
         except (ValueError,OSError,sqlite3.Error) as exc:
             self.store.debug.record('sync','status','failed',exc=exc,after=info['cursor'])
             if isinstance(exc,transport.RelayError) and exc.status in (401,403):
@@ -651,10 +861,11 @@ class Sync:
 
     def worker(self,board):
         wait=.2
+        check_at=0
         failures=0
         previous,attempt=None,0
         client=cursor=None
-        while not self.store.stopping.is_set():
+        while not self.stopping:
             info=None
             try:
                 with self.store.db(False) as db:
@@ -662,26 +873,36 @@ class Sync:
                     if not info or info['state'] not in LIVE:return
                     paused=self.trashed(db,board)
                 if paused:
+                    self.blobs.stop(board)
                     self.announced.discard(board)
                     self.set_status(board,'waiting','')
                     with self.store.changed:
                         rev=self.store.serial
-                        self.store.changed.wait_for(lambda:self.store.stopping.is_set() or self.store.serial!=rev,12)
+                        self.store.changed.wait_for(lambda:self.stopping or self.store.serial!=rev,12)
                     continue
                 if info['server'].startswith('iroh://') and not self.internet.enabled:
                     self.set_status(board,'offline','Пробный обмен через интернет выключен на этом Mac.','disabled')
                     with self.store.changed:
-                        self.store.changed.wait_for(lambda:self.store.stopping.is_set() or self.internet.enabled,12)
+                        self.store.changed.wait_for(lambda:self.stopping or self.internet.enabled,12)
                     continue
                 if info['state']=='inviting':
-                    if self.store.stopping.wait(.5):return
+                    if self.stopped.wait(.5):return
                     continue
+                if download_control.paused(info):
+                    self.set_status(board,'waiting','')
+                    if time.monotonic()>=check_at:
+                        self.check_paused(board,info)
+                        check_at=time.monotonic()+PAUSED_STATUS_INTERVAL
+                    with self.store.changed:
+                        self.store.changed.wait(min(1,PAUSED_STATUS_INTERVAL))
+                    continue
+                check_at=0
                 with self.store.changed:
                     manual=board in self.retries
                     self.retries.discard(board)
                     suspended=self.connection(board)[2]=='paused' and not manual
                     if suspended:
-                        changed=self.store.changed.wait_for(lambda:self.store.stopping.is_set() or
+                        changed=self.store.changed.wait_for(lambda:self.stopping or
                             self.connection(board)[2]!='paused' or board in self.retries,PAUSED_STATUS_INTERVAL)
                 if suspended:
                     if not changed:self.check_paused(board,info)
@@ -692,7 +913,9 @@ class Sync:
                     failures=0
                     wait=.2
                 cursor=info['cursor']
-                if client and client.guest and (manual or failures>=2):
+                # A status timeout precedes any download. Don't wait for a second full timeout.
+                status_timeout=previous and previous[0]=='status' and previous[2]=='timeout'
+                if client and client.guest and (manual or failures>=2 or status_timeout):
                     if self.internet.renew(info['server'],client.guest,manual):
                         failures=0
                 client=self.client(info['server'])
@@ -700,12 +923,21 @@ class Sync:
                 ready=self.status_for(board,client,client.call('status',project=project))
                 if not ready:
                     failures=0
+                    previous,attempt=None,0
                     wait=.2
                     self.set_status(board,'waiting','')
-                    if self.store.stopping.wait(.75):return
+                    if self.stopped.wait(.75):return
                     continue
-                self.connected(board,client,project)
+                try:self.connected(board,client,project)
+                finally:
+                    self.network.clear(board)
+                    self.reports.clear(board)
+                previous,attempt=None,0
+            except download_control.Interrupted:
+                previous,attempt,failures,wait=None,0,0,.2
+                continue
             except (ValueError,TypeError,KeyError,AttributeError,sqlite3.Error,OSError,IndexError,OverflowError) as exc:
+                if self.stopping:return
                 if isinstance(exc,transport.RelayError) and exc.status in (401,403) and info and info['state']!='confirming':
                     self.store.debug.record('sync',getattr(exc,'sync_action','pull'),'failed',exc=exc,after=info['cursor'])
                     self.deactivate(board)
@@ -713,5 +945,5 @@ class Sync:
                 failures=failures+1 if getattr(exc,'code','') in TRANSIENT else 0
                 previous,attempt=self.failed(board,info,exc,previous,attempt)
             with self.store.changed:
-                self.store.changed.wait_for(lambda:self.store.stopping.is_set() or board in self.retries,wait)
+                self.store.changed.wait_for(lambda:self.stopping or board in self.retries,wait)
             wait=min(10,wait*1.7)

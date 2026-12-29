@@ -118,6 +118,7 @@ final class AtlasUpdates: NSObject, SPUUpdaterDelegate {
     private var installing: Int?
     private var failure = ""
     var changed: (() -> Void)?
+    var checkPlugins: (() -> Void)?
 
     init(testing: Bool, loadIndex: @escaping (@escaping (Data?) -> Void) -> Void = AtlasReleaseIndex.load) {
         self.loadIndex=loadIndex
@@ -229,6 +230,7 @@ final class AtlasUpdates: NSObject, SPUUpdaterDelegate {
         }
         betaError = false
         checking = true
+        checkPlugins?()
         changed?()
         guard betaEnabled else { updater.checkForUpdateInformation();return }
         loadIndex { [weak self] data in

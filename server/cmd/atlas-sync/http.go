@@ -144,6 +144,8 @@ func (s *relay) admit(hash, path string) error {
 	})
 }
 
+const deliveryHeader = "X-Atlas-Delivery-Reports"
+
 func (s *relay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -177,8 +179,18 @@ func (s *relay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		respond(w, nil, err)
 		return
 	}
+	// Never downgrade an unrecognized report to a legacy presence broadcast.
+	var delivery bool
+	if r.URL.Path == "/v1/stream" || r.URL.Path == "/v1/presence" {
+		values := r.Header.Values(deliveryHeader)
+		if len(values) > 1 || (len(values) == 1 && values[0] != "1") {
+			respond(w, nil, invalid)
+			return
+		}
+		delivery = len(values) == 1
+	}
 	if r.URL.Path == "/v1/stream" {
-		s.stream(w, r, hash)
+		s.stream(w, r, hash, delivery)
 		return
 	}
 	action, prefixed := strings.CutPrefix(r.URL.Path, "/v1/")
@@ -199,7 +211,7 @@ func (s *relay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		respond(w, nil, wrongType)
 		return
 	}
-	s.post(w, r, request{action: action, hash: hash})
+	s.post(w, r, request{action: action, hash: hash, delivery: delivery})
 }
 
 func (s *relay) post(w http.ResponseWriter, r *http.Request, in request) {
@@ -238,7 +250,15 @@ func (s *relay) post(w http.ResponseWriter, r *http.Request, in request) {
 		}
 		in.record = values[0]
 	}
+	if in.action == "join" || in.action == "accept" {
+		values := r.Header.Values("X-Atlas-Blob-Codecs")
+		in.zstd = len(values) == 1 && values[0] == "zstd-v1"
+	}
 	value, err := s.execute(in)
+	if in.action == "status" && err == nil {
+		w.Header().Set("X-Atlas-Path-Reports", "1")
+		w.Header().Set(deliveryHeader, "1")
+	}
 	respond(w, value, err)
 }
 

@@ -1,9 +1,11 @@
 """Local API used by the desktop window and the trusted library page."""
 import json
 import re
+import sqlite3
 import threading
 import time
 
+import download_control
 import projects
 import live_activity
 import team_settings
@@ -11,6 +13,7 @@ import threads
 from onboarding import SetupAdvisor
 import transport
 import variants
+from library_preview import visual_package
 from team_changes import (action_anchor, apply_resolution, conflict_status, path_for, resolve,
                           select_primary, snapshot)
 from team_store import (PREFIX, SETTINGS, Store, board_id, board_url, by_event, check_event, digest,
@@ -22,6 +25,18 @@ ACTIVITY_LIMIT=500
 FEED_PAGE=200
 REPLIES=('message','clarification')
 NOTICES=('conflict','decision','vote','answer','consensus','proposal')
+TASK_EVENTS=('ask','job','answer','consensus','proposal','summary','agree','vote','decision','auto','status','review-request','cancel')
+SERVICE_ACTIONS={
+    'team':{'relay_status','relay_scan','relay_select','relay_portmap','pair','internet_start','internet_stop',
+            'internet_reconnect','direct_start','direct_stop','server_check','share','peek','join','accept',
+            'reject','revoke','presence'}|set(download_control.ACTIONS),
+    'discussions':{'thread','message','auto','clarify'},
+    'tasks':{'rules','decision','auto'},
+    'assistants':{'model_save','model_check','model_probe','model_remove','claude_login','permission',
+                  'ask','preview','approve','retry','auto','setup_plan'},
+    'tools':{'tool_issue','tool_revoke','repo_save'},
+    'lessons':{'setup_plan'},
+}
 
 
 def activity_cutoff(db):
@@ -73,12 +88,17 @@ def note_anchor(db,root,board,identifier):
 
 
 class Team:
-    def __init__(self,host):
+    PROVIDER_ACTIONS=('setup_plan','model_probe','model_check','claude_login')
+
+    def __init__(self,host,store=None):
         from team_jobs import Jobs
         self.root=host.root
-        self.store=Store(host.database)
+        self.store=store or Store(host.database)
+        self._provider_lock=threading.Lock()
+        self._providers={}
+        self.configure(getattr(host,'services',{}).copy())
         self.store.inplace_nonce=uid()
-        self.setup=SetupAdvisor(self.store)
+        self.setup=SetupAdvisor(self.store) if self.enabled('lessons') else None
         self._ballot_lock=threading.Lock()
         self._ballot_keys={}
         self._warming=None
@@ -86,10 +106,92 @@ class Team:
         self.sync=Sync(self)
         self.rules=team_settings.validate_rules
         self.jobs=Jobs(self)
-        self.sync.start()
-        self.jobs.start()
+        if self.enabled('team'):
+            self.jobs.report_interrupted()
+            self.sync.start()
+        else:self.sync.stopped.set()
+        if self.store.assistants:self.jobs.start()
+
+    def enabled(self,name):
+        return self.services.get(name,True)
+
+    def configure(self,flags):
+        self.services=flags
+        self.hidden_events=(() if self.enabled('tasks') else TASK_EVENTS)+(() if self.enabled('discussions') else REPLIES)
+        self.store.debug.available=self.enabled('diagnostics')
+        self.store.assistants=self.enabled('tasks') and self.enabled('assistants')
+
+    def busy(self,disable):
+        with self._provider_lock:
+            if any(names & disable for names in self._providers.values()):return True
+        with self.store.db(False) as db:return next(self.jobs.affected(db,disable),None) is not None
+
+    def configured(self,flags):
+        return (self.services==flags and self.store.assistants==self.jobs.running
+                and self.enabled('team')!=self.sync.stopped.is_set()
+                and not (self.enabled('team') and self.jobs.unreported))
+
+    def advertise_models(self):
+        try:
+            with self.store.db() as db:
+                for board, in db.execute("SELECT board FROM team_rooms WHERE state='active'"):
+                    if team_settings.public_models(db,board) and not self.sync.trashed(db,board):
+                        team_settings.advertise(self.store,db,board)
+        except (ValueError,OSError,sqlite3.Error):
+            # The next status exchange re-announces capabilities after a vault failure.
+            self.sync.announced.clear()
+
+    def reconfigure(self,flags):
+        from team_jobs import Jobs
+        previous=self.services
+        disabled={name for name,on in flags.items() if not on and self.enabled(name)}
+        online=self.enabled('team')
+        running=self.store.assistants
+        with self._provider_lock:
+            self.configure(flags)
+            for stop,names in self._providers.items():
+                if names & disabled:stop.set()
+            if not self.enabled('lessons'):self.setup=None
+            elif not self.setup or 'assistants' in disabled:self.setup=SetupAdvisor(self.store)
+            try:
+                # The worker's final write and revocation share one database boundary.
+                with self.store.db() as db:self.jobs.interrupt(db,disabled)
+            finally:
+                if not self.store.assistants:
+                    self.jobs.close()
+                    if self.jobs.thread and self.jobs.thread.is_alive():self.jobs.thread.join()
+                if not self.enabled('team') and not self.sync.stopped.is_set():
+                    self.store.inplace_nonce=uid()
+                    self.sync.close()
+                    with self.store.changed:self.store.points.clear()
+            if self.store.assistants and not self.jobs.running:
+                try:
+                    self.jobs=Jobs(self,recover=False)
+                    self.jobs.start()
+                except Exception:
+                    failed={k:False for k in ('tasks','assistants') if not previous.get(k,True)}
+                    self.configure(flags|(failed or {'assistants':False}))
+                    self.jobs.close()
+                    if self.jobs.thread and self.jobs.thread.is_alive():self.jobs.thread.join()
+                    raise
+            if self.enabled('team') and self.sync.stopped.is_set():
+                try:
+                    portmap=self.sync.internet.gateways.startup_portmap
+                    self.sync=Sync(self)
+                    self.sync.internet.gateways.startup_portmap=portmap
+                    self.sync.start()
+                except Exception:
+                    self.configure(self.services|{'team':False})
+                    self.sync.close()
+                    raise
+        if self.enabled('team'):
+            self.jobs.report_interrupted()
+            if online and running!=self.store.assistants:self.advertise_models()
 
     def close(self):
+        self.store.stopping.set()
+        with self._provider_lock:
+            for stop in self._providers:stop.set()
         self.jobs.close()
         self.sync.close()
 
@@ -108,8 +210,10 @@ class Team:
         for name in ('team_parts','team_rejected','team_outbox','team_seen','team_feed','team_reads','team_snapshots',
                      'team_auto','team_jobs','team_keys','team_rooms'):
             db.execute(f'DELETE FROM {name} WHERE board=?',(board,))
-        for key in ('permit:','repo:','rules:','remote-models:','inplace:','source:','thread-reads:'):
+        for key in ('permit:','repo:','rules:','remote-models:','inplace:','source:','thread-reads:','blobs:',
+                    'delivery-in:','delivery-out:'):
             db.execute('DELETE FROM team_local WHERE k=?',(key+board,))
+        self.sync.blobs.clear(db,board)
         team_settings.invalidate_votes(db,board)
         prefix='edit:'+board+':'
         db.execute('DELETE FROM team_local WHERE substr(k,1,length(?))=?',(prefix,prefix))
@@ -118,13 +222,32 @@ class Team:
         if info is None:info=room(db,board)
         if not info:return None
         result={k:info[k] for k in ('server','role','peer_role','owner','peer','peer_name','state','pending','cursor')}
+        result['delivery']=self.sync.reports.delivery(db,info)
+        result['peerStatus']=None
+        if not self.enabled('team'):
+            queued=db.execute('SELECT count(*) FROM team_outbox WHERE board=?',(board,)).fetchone()[0]
+            return dict(result,connection='offline',error='',issue='disabled',queued=queued,can_reconnect=False)
+        fast=local(db,'blobs:'+board,False)
+        if fast:
+            result['blobs']=True
+            if installed:=local(db,'blob-result:'+board):result['blobResult']=installed
+            elif info['state']=='receiving' and (saved:=self.sync.blobs.saved(db,board)):result['saved']=saved
         if info['invite'] and (info['pending'] or info['state']=='pending'):
             member=info['pending'] if info['role']=='owner' else self.store.actor(db,board)
-            result['words']=transport.words(info['project'],self.store.vault.open(info['invite']),info['owner'],member)
+            result['words']=transport.words(info['project'],self.store.vault.open(info['invite']),info['owner'],member,fast)
         result['queued']=info['queued'] if 'queued' in info else db.execute(
             'SELECT count(*) FROM team_outbox WHERE board=?',(board,)).fetchone()[0]
         result['connection'],result['error'],issue=self.sync.connection(board)
-        if info['server'].startswith('iroh://') and not self.sync.internet.enabled:
+        result['peerStatus']=self.sync.reports.peer(info)
+        if info['server'].startswith('iroh://'):
+            result['network']=self.sync.network.summary(info)
+        if info['state']=='receiving':
+            result['download_paused']=info['stage']==download_control.PAUSED
+        if result.get('download_paused') or info['state']=='cancelled':
+            result.update(connection='waiting',error='')
+            issue=''
+            if saved:=self.sync.saved(board,db):result['saved']=saved
+        elif info['server'].startswith('iroh://') and not self.sync.internet.enabled:
             result.update(connection='offline',error='Пробный обмен через интернет выключен на этом Mac.')
             issue='disabled'
         elif progress:=self.sync.transferring(board):
@@ -180,6 +303,7 @@ class Team:
         reads={}
         cutoff=None
         for bid,seq,mid,kind,at,author,read,markers,fields in rows:
+            if kind in self.hidden_events:continue
             project=label(bid)
             if not project:continue
             message,title,name,thread,screen,screen_title,element,selector=json.loads(fields)
@@ -210,11 +334,13 @@ class Team:
                                  FROM team_rooms r"""):
             board=row['board']
             shared.add(board)
-            if row['state'] in ('revoked','denied') or self.sync.trashed(db,board):continue
+            if not self.enabled('team'):continue
+            if row['state'] in ('revoked','denied','cancelled') or self.sync.trashed(db,board):continue
             info=self.room_info(db,board,dict(row))
             rooms.append(dict(info,board=board))
             if info['pending'] or info['state'] in ('pending','receiving'):
                 title=('Подтвердите новый Mac' if info['pending'] else
+                       'Загрузка на паузе' if info.get('download_paused') else
                        'Получаем общую копию…' if info['state']=='receiving' else 'Ждём подтверждения')
                 source='Через интернет' if info['server'].startswith('iroh://') else info['server']
                 inbox.append(dict(board=board,title=title,source=labels.get(board) or source,
@@ -228,7 +354,7 @@ class Team:
         def label(board):
             if board not in labels and not board.startswith(PREFIX):labels[board]=title_of(db,board)
             return labels.get(board)
-        job_list,requests=self.jobs.dashboard(db,actor)
+        job_list,requests=self.jobs.dashboard(db,actor) if self.enabled('tasks') else ([],[])
         for request in requests:request['unread']=False
         for job in job_list:job['project']=label(job['board']) or ''
         activity=self.activity(db,label,actor,inbox)
@@ -250,13 +376,15 @@ class Team:
         # A task or a pin may point far beyond the current page. Seek instead of replaying every page.
         if args.get('event'):
             row=db.execute('SELECT seq FROM team_feed WHERE board=? AND id=?',(board,text(args['event'],64))).fetchone()
-            before=row[0]+1 if row else 0
+            if not row:return dict(board=board,feed=[])
+            before=row[0]+1
             limit=1
         # A page can contain hundreds of large requests. Drop their HTML before materializing the list.
         rows=db.execute("""SELECT seq,CASE WHEN kind='ask' THEN json_remove(CAST(body AS TEXT),'$.context')
                                            ELSE body END FROM team_feed
-                           WHERE board=? AND seq<? ORDER BY seq DESC LIMIT ?""",
-                        (board,before,limit+1))
+                           WHERE board=? AND seq<? AND seq>=? AND kind NOT IN (SELECT value FROM json_each(?))
+                           ORDER BY seq DESC LIMIT ?""",
+                        (board,before,before-1 if args.get('event') else 0,json.dumps(self.hidden_events),limit+1))
         entries=[dict(json.loads(body),seq=seq) for seq,body in rows]
         more=len(entries)>limit
         if more:entries.pop()
@@ -264,15 +392,15 @@ class Team:
         conflict_status(db,board,entries)
         if args.get('event'):return dict(board=board,feed=entries)
         repo=local(db,'repo:'+board,{})
-        notes={} if args.get('before') else note_threads(db,board)
+        notes={} if args.get('before') or not self.enabled('discussions') else note_threads(db,board)
         return dict(board=board,room=info,profile=team_settings.profile(db),actor=actor,feed=entries,
                     inplace=team_settings.supports_inplace(self.store,db,board),
-                    pins=[] if args.get('before') else pins(db,board),
-                    activity=[] if args.get('before') else live_activity.activity(self.jobs,db,board,actor),
+                    pins=[] if args.get('before') or not self.enabled('discussions') else pins(db,board),
+                    activity=[] if args.get('before') or not self.enabled('tasks') else live_activity.activity(self.jobs,db,board,actor),
                     noteThreads=notes,closedNotes=[nid for nid,mid in notes.items() if thread_closed(db,board,mid)],
                     repository=dict(configured=bool(repo.get('root')),files=len(repo.get('paths',[]))),
-                    rules=local(db,'rules:'+board,SETTINGS),jobs=self.jobs.list(db,board),
-                    models=self.jobs.choices(db,board),rev=self.store.serial,more=more)
+                    rules=local(db,'rules:'+board,SETTINGS),jobs=self.jobs.list(db,board) if self.enabled('tasks') else [],
+                    models=self.jobs.choices(db,board) if self.store.assistants else [],rev=self.store.serial,more=more)
 
     def read(self,db,board,args):
         thread=text(args.get('thread') or '',64,True)
@@ -360,6 +488,10 @@ class Team:
         revision=None
         if not board.startswith('disk:') and board!='board:atlas-desktop-workspace':
             revision=variants.item_revision(db,board)
+            if revision and not board.startswith(PREFIX):
+                draft=db.execute("SELECT rowid,rev FROM records WHERE space='drafts' AND k=?",
+                                 ('atlas-library-view:/index.html:'+board+':draft',)).fetchone()
+                if draft:revision+=tuple(draft)
         wanted={sid for sid in ids if isinstance(sid,str)}
         if revision is None:
             pkg=variants.run(db,self.root,board,path_for(board),{'action':'package'})[0]
@@ -375,7 +507,8 @@ class Team:
             if self._warming and self._warming[0] is versions:
                 _,pkg,rows=self._warming
             else:
-                pkg=variants.run(db,self.root,board,path_for(board),{'action':'package'})[0]
+                pkg=visual_package(db,revision[-2])
+                if pkg is None:pkg=variants.run(db,self.root,board,path_for(board),{'action':'package'})[0]
                 rows=projects.screen_index(pkg)
             for sid in missing:
                 if sid in rows:versions[sid]=projects.visual_key(pkg,rows[sid])
@@ -548,6 +681,7 @@ class Team:
     def remote(self,db,info,event):
         board=info['board']
         kind=event['kind']
+        outcome='applied'
         actor=info['peer']
         if kind=='models':
             models=event['models']
@@ -622,30 +756,52 @@ class Team:
                 fresh=action_anchor(db,self.root,board,anchor)
                 if field=='develop' and not self.current_approval(db,board,anchor,event):
                     event['text']='Голос относится к прежней версии.'
+                    outcome='blocked'
                 elif fresh['version']==anchor['version']:
                     if self.vote(db,board,anchor,field,actor,event.get('turn'),ballot=event['id']) is None:
                         event['text']='Сохранён другой вариант.'
-                else:event['text']='Голос относится к прежней версии.'
+                        outcome='blocked'
+                else:
+                    event['text']='Голос относится к прежней версии.'
+                    outcome='blocked'
+            else:outcome='blocked'
         if kind=='decision' and event.get('decision')=='withdraw':
             require(anchor,'Неверная ссылка.')
             self.withdraw(db,board,anchor['id'],actor,anchor['version'])
         if kind=='decision' and event.get('decision')=='return':
             team_settings.invalidate_votes(db,board,anchor['id'])
         if kind=='decision' and event.get('decision')=='resolve':
-            apply_resolution(db,self.root,board,event)
+            outcome=apply_resolution(db,self.root,board,event)
         store_event(db,board,event)
         db.execute('UPDATE team_rooms SET peer_name=? WHERE board=?',(event['name'],board))
         if kind=='message' and not event.get('generated') and 'resolution' not in event:
             self.jobs.schedule(db,board,event)
         if kind not in ('message','clarification','decision','vote','auto','rules'):
             self.jobs.received(db,info,event)
+        return outcome
 
     def command(self,args):
         action=args.get('action')
         require(isinstance(action,str),'Нужна команда.')
+        for name,actions in SERVICE_ACTIONS.items():
+            if action in actions:require(self.enabled(name),'Плагин выключен на этом Mac.')
+        if action in self.jobs.ACTIONS:require(self.enabled('tasks'),'Задачи выключены на этом Mac.')
+        if action.startswith('debug_'):require(self.enabled('diagnostics'),'Диагностика выключена на этом Mac.')
         if action.startswith('debug_'):return self.store.debug.command(args)
-        if action in ('relay_status','relay_scan','relay_select'):return self.sync.internet.gateways.command(args)
-        if action=='setup_plan':return self.setup.plan(args)
+        if action in ('relay_status','relay_scan','relay_select','relay_portmap'):return self.sync.internet.gateways.command(args)
+        if action in self.PROVIDER_ACTIONS:
+            names={'assistants','lessons'} if action=='setup_plan' else {'assistants'}
+            stop=threading.Event()
+            with self._provider_lock:
+                require(all(self.enabled(name) for name in names),'Плагин выключен на этом Mac.')
+                self._providers[stop]=names
+                advisor=self.setup
+            try:
+                result=(advisor.plan(args,stop) if action=='setup_plan' else team_settings.handle(self,action,args,stop))
+                require(not stop.is_set(),'Плагин выключен на этом Mac.')
+                return result
+            finally:
+                with self._provider_lock:self._providers.pop(stop,None)
         if action in team_settings.ACTIONS:return team_settings.handle(self,action,args)
         if action=='watch':return self.store.wait(args.get('rev'),args.get('board'),args.get('pointer',0))
         if action=='pair':return self.sync.pair(args['url'],args['code'])
@@ -658,10 +814,11 @@ class Team:
             self.sync.direct=None
             return {'ok':True}
         if action=='server_check':return self.sync.server_check(args['url'])
+        if action in download_control.ACTIONS:return self.sync.downloads.change(action,args)
         if action=='share':return self.sync.share(args)
         if action=='peek':
             item=transport.parse_invite(args['link'])
-            return {k:item[k] for k in ('url','owner','role','project')}
+            return {k:item[k] for k in ('url','owner','role','project','blobs') if k in item}
         if action=='join':return self.sync.join(args['link'],args.get('consent'))
         if action in ('accept','reject','revoke'):return self.sync.control(action,args)
         if action=='dashboard':
@@ -670,6 +827,12 @@ class Team:
             with self.store.db(False) as db:return self.state(db,args)
         if action=='ballots':
             with self.store.db(False) as db:
+                if not self.enabled('tasks'):
+                    require(self.enabled('discussions'),'Обсуждения и задачи выключены на этом Mac.')
+                    ids=args.get('ids')
+                    require(isinstance(ids,list) and 1<=len(ids)<=32,'Выделите экран.')
+                    versions=self._screen_versions(db,board_id(args),ids)
+                    return [dict(id=sid,version=versions[sid]) for sid in ids if isinstance(sid,str) and sid in versions]
                 return self.ballots(db,board_id(args),args.get('ids'))
         if action=='thread':return threads.command(self,args)
         if action in self.jobs.ACTIONS:return self.jobs.command(action,args)

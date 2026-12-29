@@ -8,7 +8,7 @@
  */
 window.renderAtlasChatFeed=function(feed,ui,options){
   const {state,events,thread,filter,earlierTarget,history,allowed,showAnchor,resolveConflict,jobDialog}=options;
-  const {button,raw,icon,dialog,current}=ui;
+  const {button,raw,icon,dialog,current}=ui,{services}=window.atlasScope;
   const hint=text=>el('p','at-hint',text);
   const pill=(text,action)=>button(text,action,'at-line');
   const clock=at=>window.atlasLanguage.date(at,'clock');
@@ -128,7 +128,7 @@ window.renderAtlasChatFeed=function(feed,ui,options){
     }
     box.append(el('p','',job.step));
     if(group.answers.some(a=>a.model!==job.model))box.append(el('p','','Ответ другого помощника сохранён.'));
-    if(allowed&&job.executor===state.actor&&job.task!=='tool'&&job.model){
+    if(services.ask&&allowed&&job.executor===state.actor&&job.task!=='tool'&&job.model){
       actions.append(pill('Повторить запрос',()=>jobDialog(job.id,true)));
       if(error)actions.append(button('Настроить помощника',()=>window.atlasPreferences.open('model',current(),{editModel:job.model}),'at-link'));
     }else actions.append(button('Показать задание',()=>jobDialog(job.id),'at-link'));
@@ -149,7 +149,7 @@ window.renderAtlasChatFeed=function(feed,ui,options){
   function quickActions(item,event){
     const actions=el('div','at-quick');
     if(!thread)actions.append(button('Обсудить',()=>ui.thread(event.thread||event.id),'at-link'));
-    if(allowed&&!event.resolution)actions.append(button('Спросить ИИ',()=>ui.ask({
+    if(services.ask&&allowed&&!event.resolution)actions.append(button('Спросить ИИ',()=>ui.ask({
       anchor:event.anchor,thread:event.thread||event.id,text:event.text
     }),'at-link'));
     if(actions.children.length)item.append(actions);
@@ -188,7 +188,7 @@ window.renderAtlasChatFeed=function(feed,ui,options){
   function appendActions(tools,item,event,group,repeatsTarget){
     if(event.kind==='clarification')tools.append(button('Показать задание',()=>jobDialog(event.job),'at-link'));
     if(event.kind==='message')quickActions(item,event);
-    if(event.kind==='answer'&&allowed){
+    if(services.ask&&event.kind==='answer'&&allowed){
       const {answers,request}=group;
       if(request?.mode==='both'&&answers.length===2&&answers.at(-1)===event){
         const merge=button('Собрать общий ответ',()=>ui.ask({mode:'consensus',text:request.text,
@@ -204,7 +204,7 @@ window.renderAtlasChatFeed=function(feed,ui,options){
     },'at-link'));
     if(event.anchor?.ids?.length===2&&!repeatsTarget)tools.append(pill('Сравнить варианты',()=>compare(event.anchor)));
     if(event.kind==='proposal'&&event.placement==='inplace')tools.append(ui.inplaceActions(event));
-    if(event.anchor?.id&&allowed&&['proposal','vote','decision'].includes(event.kind)){
+    if(services.tasks&&event.anchor?.id&&allowed&&['proposal','vote','decision'].includes(event.kind)){
       tools.append(pill('Решение',()=>ui.decision(event.anchor)));
     }
     if(event.kind==='conflict'){
@@ -221,6 +221,7 @@ window.renderAtlasChatFeed=function(feed,ui,options){
   }
   let count=0;
   function show(event){
+    if(!services.tasks&&(assistants.has(event.kind)||['vote','decision','clarification'].includes(event.kind)))return;
     if(filter==='people'&&!people.has(event.kind)||filter==='assistants'&&!assistants.has(event.kind))return;
     if(event.kind==='cancel'||requests.has(event.reviewOf))return;
     const group=task(event.kind==='ask'?event.id:event.request);

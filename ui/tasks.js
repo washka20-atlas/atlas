@@ -121,9 +121,9 @@ window.createAtlasTasks=function(container,ui){
     return [...requests.values()].sort((a,b)=>b.updated-a.updated);
   }
 
-  let ballotRevision='',ballotTimer,ballotRun=0;
+  let ballotRevision='',ballotTimer,ballotRun=0,suspended=false;
   function refreshDecisions(){
-    if(!visible)return;
+    if(!visible||suspended||!nav.services.tasks||window.atlasPagePaused)return;
     const requests=items.filter(item=>item.jobs.some(job=>job.screen))
       .map(({board,request})=>({board,request}));
     const stamp=JSON.stringify([Math.max(state?.rev||0,box?.rev||0),requests]);
@@ -204,16 +204,16 @@ window.createAtlasTasks=function(container,ui){
   }
 
   function render(changedFilter=false){
-    if(!visible||(global?!box:!state))return;
+    if(suspended||!nav.services.tasks||window.atlasPagePaused||!visible||(global?!box:!state))return;
     const previous=container.scrollTop;
-    const canStart=!global||targets().size>0;
+    const canStart=nav.services.ask&&(!global||targets().size>0);
     title.querySelector('.aq-primary').hidden=!canStart;
     if(!global){
       const caption=title.querySelector('.aq-scope');
       caption.textContent=nav.label({board:current(),title:visibleBoardName(),...state.room});
       caption.title=caption.textContent;
     }
-    const key=JSON.stringify([index,selection,state?.jobs,state?.models,box?.jobs,box?.projects,state?.room?.role,state?.room?.state]);
+    const key=JSON.stringify([nav.services.ask,nav.services.discussions,index,selection,state?.jobs,state?.models,box?.jobs,box?.projects,state?.room?.role,state?.room?.state]);
     if(renderKey!==key){
       renderKey=key;items=collect();
       title.querySelector('.aq-primary').classList.toggle('aq-secondary',!!items.length);
@@ -262,6 +262,8 @@ window.createAtlasTasks=function(container,ui){
     details.dataset.request='';resize.disconnect();
     if(selectionLost){
       details.replaceChildren(quiet('Задание недоступно или вышло из фильтра. Выберите другой вопрос.'));
+    }else if(!items.length&&!nav.services.ask){
+      details.replaceChildren(quiet('Заданий пока нет'));
     }else if(!items.length){
       const start=stack(el('h2','','Заданий пока нет'),
         quiet(canStart?'Задайте вопрос о выбранном экране или запустите разбор нескольких проектов.':
@@ -274,7 +276,7 @@ window.createAtlasTasks=function(container,ui){
   }
 
   function historyDialog(){
-    const modal=ui.dialog('История заданий','aq-modal'),list=el('div','aq-history');
+    const modal=ui.dialog('История заданий','aq-modal','tasks'),list=el('div','aq-history');
     const ordered=items.flatMap(item=>item.jobs).sort((a,b)=>b.updated-a.updated);
     for(const job of ordered){
       const b=button('',()=>{modal.close();return openJob(job);},'aq-history-job');
@@ -300,7 +302,7 @@ window.createAtlasTasks=function(container,ui){
   function outcome(item,request,answers,draft,reviews){
     const block=el('section','aq-outcome-panel');
     const discuss=action('Обсудить',()=>ui.navigate(item.board,'chat',item.request,null,request.thread||item.thread));
-    discuss.prepend(icon('messages-square'));
+    nav.serviceControl('discussions',discuss);discuss.prepend(icon('messages-square'));
     const trail=line(projectMark(item.board),raw(projectLabel(item.board),'small'));
     if(request.anchor?.title)trail.append(toolIcon('chevron-right'),raw(request.anchor.title,'small'));
     trail.classList.add('aq-trail');
@@ -317,7 +319,7 @@ window.createAtlasTasks=function(container,ui){
       if(answer)column.append(raw(answer.text,'p','aq-answer'));
       else if(job.state!=='permission'||job.remote)column.append(quiet(job.step));
       if(job.state==='failed'&&!job.remote&&job.task!=='tool'){
-        column.append(action('Настроить помощника',()=>window.atlasPreferences.open('model',item.board,{editModel:job.model})));
+        column.append(nav.serviceControl('assistants',action('Настроить помощника',()=>window.atlasPreferences.open('model',item.board,{editModel:job.model}))));
       }
       const review=reviews.find(r=>r?.model===job.model&&!r.approved);
       if(review){
@@ -341,9 +343,9 @@ window.createAtlasTasks=function(container,ui){
           mode:'consensus',text:request.question,anchor:request.anchor,targets,thread:item.thread
         })));
       }
-      info.append(action('Новый вопрос',()=>ui.ask({text:'',anchor:request.anchor,thread:request.thread||item.thread})));
+      info.append(nav.serviceControl('ask',action('Новый вопрос',()=>ui.ask({text:'',anchor:request.anchor,thread:request.thread||item.thread}))));
     }
-    if(actions.childElementCount)block.append(actions);
+    if(actions.childElementCount)block.append(nav.serviceControl('ask',actions));
     return block;
   }
 
@@ -520,7 +522,7 @@ window.createAtlasTasks=function(container,ui){
     return {panel,check,status};
   }
   async function batch(){
-    const modal=ui.dialog('Параллельный разбор','aq-modal aq-batch');
+    const modal=ui.dialog('Параллельный разбор','aq-modal aq-batch','tasks assistants');
     const question=el('textarea'),mode=el('select'),editor=el('div','aq-stack');
     question.maxLength=12000;question.rows=3;
     question.setAttribute('aria-label','Вопрос для проектов');
@@ -661,6 +663,15 @@ window.createAtlasTasks=function(container,ui){
   build();
   return {
     capture,chosen:()=>selection,
+    suspend(value){
+      suspended=value;
+      if(value){
+        clearTimeout(ballotTimer);ballotRun++;ballotRevision='';generation++;
+      }else if(visible){
+        if(!details.querySelector('.aq-outcome-panel'))detailKey='';
+        render();refreshDecisions();
+      }
+    },
     update(next,overview){state=next;box=overview||box;render();refreshDecisions();},
     show(saved){
       scope=current()||saved?.scope||'';

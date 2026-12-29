@@ -1,6 +1,7 @@
 'use strict';
 
 window.atlasPreferences = (() => {
+  const services=window.atlasScope.services;
   const tabs = {
     profile: 'Мой профиль', appearance: 'Вид и управление', diagnostics: 'Диагностика',
     ...(typeof window.webkit?.messageHandlers?.atlasUpdates?.postMessage==='function'?{updates:'Обновления'}:{}),
@@ -9,12 +10,21 @@ window.atlasPreferences = (() => {
     internet: 'Через интернет', servers: 'Служба обмена', direct: 'Напрямую между Mac', devices: 'Приглашение и устройства',
     decisions: 'Правила решений', auto: 'Автоучастие в ветке', repository: 'Репозиторий и инструменты'
   };
+  const dependencies={
+    diagnostics:'diagnostics',helpers:'assistants',model:'assistants',access:'assistants',limits:'assistants',
+    internet:'team',servers:'team',direct:'team',devices:'team',decisions:'tasks',repository:'tools'
+  };
+  const enabled=key=>key==='auto'?services.ask&&services.discussions:services[dependencies[key]]!==false;
+  function refreshTitles(){
+    tabs.notifications=services.notifications?'Уведомления и данные':services.backups?'Резервные копии':'Данные проекта';
+  }
+  refreshTitles();
   const sections = [
     ['Этот Mac',['profile','appearance','notifications','updates','diagnostics']],
     ['Помощники',['helpers','access','limits']],
     ['Связь',['internet','servers','direct']],
     ['Проект',['devices','decisions','auto','repository']]
-  ];
+  ].filter(([,keys])=>keys.some(key=>tabs[key]));
   const keywords = {
     profile:'Имя в обсуждениях, курсор',
     appearance:'Тема, язык, движение, подписи кадров, колесо мыши, масштаб',
@@ -23,7 +33,7 @@ window.atlasPreferences = (() => {
     access:'Права помощника, доступ, ответы, файлы, внешняя модель, варианты, правки',
     limits:'Вложения, экраны, срок ожидания, запуски',
     diagnostics:'Режим отладки, отладка, журнал, логи, ошибки, отчёт, GitHub',
-    internet:'iroh, шлюзы, пинг, потери пакетов, HTTPS', servers:'Свой сервер, Linux, Docker, код владельца',
+    internet:'iroh, шлюзы, пинг, потери пакетов, HTTPS, UDP, NAT, автопроброс порта', servers:'Свой сервер, Linux, Docker, код владельца',
     direct:'Частная сеть, порт', devices:'Пригласить коллегу, отозвать доступ',
     decisions:'Утверждение, согласование, разработка', auto:'Автоответы в обсуждении, диалоги',
     repository:'Папка проекта, исходники, MCP, CLI'
@@ -106,7 +116,9 @@ window.atlasPreferences = (() => {
   feedback.hidden=true;
   const close=button('Закрыть',()=>leave(()=>dialog.close()),'ap-close');
   const top=group('ap-top',heading,compact,close);
-  const body=group('ap-pane',top,form,footer);
+  const inactive=note('Плагин выключен на этом Mac.');
+  inactive.hidden=true;inactive.classList.add('ap-content');inactive.setAttribute('role','status');
+  const body=group('ap-pane',top,inactive,form,footer);
   const railButtons=new Map();
   let tab, board, context, data, modelId, editing, busy=false, dirty=false, focusTarget;
   let cancelQuestion=null;
@@ -124,7 +136,7 @@ window.atlasPreferences = (() => {
   const boardName=()=>project()?window.atlasScope.label(project()):t('Текущий проект');
   const refresh=()=>window.dispatchEvent(new Event('atlas-dashboard-refresh'));
   async function execute(job) {
-    if(busy)return;
+    if(busy||window.atlasPagePaused)return;
     try {
       const result=job();
       if(!result?.then)return;
@@ -145,7 +157,7 @@ window.atlasPreferences = (() => {
         }
         focusTarget=null;
       }
-    }catch(error){show(error.message||'Не удалось выполнить действие. Повторите попытку.',true);}
+    }catch(error){if(error.name!=='AbortError')show(error.message||'Не удалось выполнить действие. Повторите попытку.',true);}
   }
   function question(message, label, job, cls='ap-danger') {
     const previous=document.activeElement;
@@ -166,6 +178,7 @@ window.atlasPreferences = (() => {
     question('Изменения в этом разделе ещё не сохранены. Отменить их?', 'Не сохранять',()=>{dirty=false;return job();});
   }
   function navigate(next, model=null) {
+    if(!enabled(next))return;
     return leave(()=>{editing=model;tab=next;render();heading.focus({preventScroll:true});});
   }
   function toTeam(action){
@@ -218,6 +231,7 @@ window.atlasPreferences = (() => {
     const next=compact.value;compact.value=activeTab();execute(()=>navigate(next));
   };
   const activeTab=()=>tab==='model'?'helpers':tab;
+  const compactOptions=new Map();
   for (const [label,keys] of sections){
     const section=node('section'), options=node('optgroup');
     section.append(node('h3','',label));
@@ -226,7 +240,7 @@ window.atlasPreferences = (() => {
       const control=button(tabs[key],()=>navigate(key));
       railButtons.set(key,control);
       section.append(control);
-      options.append(new Option(tabs[key],key));
+      const option=new Option(tabs[key],key);options.append(option);compactOptions.set(key,option);
     }
     results.append(section);compact.append(options);
   }
@@ -243,10 +257,18 @@ window.atlasPreferences = (() => {
         const control=railButtons.get(key);
         if(!control)continue;
         const text=normalize([label,tabs[key],keywords[key],key==='helpers'&&tabs.model].filter(Boolean).map(t).join(' '));
-        control.hidden=!words.every(word=>text.includes(word));
+        const active=enabled(key);
+        const option=compactOptions.get(key);
+        option.hidden=option.disabled=!active;
+        if(key==='notifications'){
+          if(control.textContent!==t(tabs[key]))control.textContent=tabs[key];
+          if(option.textContent!==t(tabs[key]))option.textContent=tabs[key];
+        }
+        control.hidden=!active||!words.every(word=>text.includes(word));
         if(!control.hidden)visible=found=true;
       }
       results.children[index].hidden=!visible;
+      compact.children[index].hidden=!keys.some(key=>tabs[key]&&enabled(key));
     });
     empty.hidden=found;
   }
@@ -355,9 +377,40 @@ window.atlasPreferences = (() => {
     window.atlasDiagnosticViews[name]({form,actions,node,group,title,note,button,choice,toggle,row,
       question,execute,api,show,signal:pageEvents.signal,focus:control=>{focusTarget=control;}});
   }
+  function updateControls(){
+    const available=enabled(tab);
+    inactive.hidden=available;
+    form.hidden=footer.hidden=!available;
+    if(!available&&cancelQuestion)cancelQuestion();
+    if(tab==='notifications')heading.textContent=tabs.notifications;
+    for(const node of body.querySelectorAll('[data-setting-service]')){
+      const key=node.dataset.settingService;
+      node.hidden=key==='empty'?services.notifications||services.backups:!services[key];
+    }
+  }
+  const metadataKey=()=>[services.assistants,services.team,services.tools,services.tasks].join(',');
+  let metadata=metadataKey(),changeId=0;
+  function changed(){
+    const next=metadataKey(),refresh=next!==metadata;
+    metadata=next;
+    refreshTitles();
+    if(!dialog.open)return;
+    filterSections();updateControls();
+    // Refresh server metadata for the next pane, never replace a form being edited.
+    if(!refresh||window.atlasPagePaused||!data)return;
+    const current=pageEvents,ticket=++changeId;
+    settings().then(value=>{
+      if(dialog.open&&ticket===changeId&&current===pageEvents&&!current.signal.aborted)data=value;
+    }).catch(()=>{});
+  }
+  addEventListener('atlas-services-changed',changed);
+  function gated(key,...nodes){
+    for(const element of nodes)element.dataset.settingService=key;
+    return nodes;
+  }
   function render(){
     pageEvents.abort();pageEvents=new AbortController();
-    search.value='';filterSections();
+    search.value='';filterSections();updateControls();
     window.addEventListener('atlas-language',filterSections,{signal:pageEvents.signal});
     compact.value=activeTab();
     for(const [key,control] of railButtons)control.setAttribute('aria-current',activeTab()===key?'page':'false');
@@ -372,16 +425,18 @@ window.atlasPreferences = (() => {
     if(projectTabs.has(tab)&&tab!=='devices'&&data.room&&
        (data.room.role==='viewer'||!['active','invited','inviting'].includes(data.room.state))){
       form.append(note(data.room.role==='viewer'?'Для изменения настроек нужен доступ редактора. Обратитесь к владельцу проекта.':'Сначала проверьте доступ к проекту в разделе «Приглашение и устройства».'));
-      actions.append(button('Приглашение и устройства',()=>navigate('devices')));return;
+      if(services.team)actions.append(button('Приглашение и устройства',()=>navigate('devices')));return;
     }
     const updates=()=>window.atlasUpdates.preferences(form,actions,pageEvents.signal);
     const screens={profile,appearance,updates,diagnostics:()=>diagnosticView('journal'),
       helpers,model:modelForm,access:policy,limits:policy,notifications,internet,servers,direct,devices,decisions,auto,repository};
-    screens[tab]();
+    screens[tab]();updateControls();
   }
   function open(section='profile',id='',details={}){
     return execute(()=>leave(()=>{
-      tab=Object.hasOwn(tabs,section)?section:'profile';board=id||'';context=details||{};modelId='';editing=null;
+      tab=Object.hasOwn(tabs,section)&&enabled(section)?section:'profile';board=id||'';context=details||{};modelId='';editing=null;
+      // Apply current permissions before the first paint, even if settings load slowly.
+      filterSections();updateControls();compact.value=activeTab();
       if(!dialog.isConnected)document.body.append(dialog);
       heading.textContent=tabs[tab];
       if(!dialog.open)dialog.showModal();
@@ -392,11 +447,11 @@ window.atlasPreferences = (() => {
   function profile(){
     const name=input(data.profile.name||'','text',{maxLength:80,required:true});
     const cursor=toggle(data.profile.show_cursor);
-    form.append(note('Участники увидят это имя в обсуждениях и рядом с вашим курсором.'),
+    form.append(...gated('team',note('Участники увидят это имя в обсуждениях и рядом с вашим курсором.')),
       title('Этот Mac'),field('Имя в обсуждениях',name),
-      row('Показывать мой курсор',cursor,'У каждого участника остаются свой масштаб и выбор кадров.'));
+      ...gated('team',row('Показывать мой курсор',cursor,'У каждого участника остаются свой масштаб и выбор кадров.')));
     submit('Сохранить профиль',()=>{
-      if(valid(name,name.value.trim()?'':'Введите имя.'))return save('profile',{name:name.value.trim(),show_cursor:cursor.checked},'Профиль сохранён');
+      if(valid(name,name.value.trim()?'':'Введите имя.'))return save('profile',{name:name.value.trim(),...(services.team?{show_cursor:cursor.checked}:{})},'Профиль сохранён');
     });
   }
   function appearance(){
@@ -447,9 +502,9 @@ window.atlasPreferences = (() => {
     form.append(note('Изменения применяются сразу. Тема «Авто» следует за macOS. Оформление импортированных экранов сохраняется.'),
       options,row('Язык интерфейса',language,language.disabled?'Переключение языка недоступно в этой версии.':''),
       row('Уменьшить движение',reduce,'При включении переход к найденному кадру происходит сразу.'),
-      row('Подписи кадров',labels),title('Комментарии на холсте'),
+      row('Подписи кадров',labels),...gated('discussions',title('Комментарии на холсте'),
       row('Оформление веток',comment_style),row('Кнопка комментария',comment_position),
-      row('Показывать решённые ветки',show_resolved,'Влияет только на ваш вид холста.'),
+      row('Показывать решённые ветки',show_resolved,'Влияет только на ваш вид холста.')),
       title('Навигация по холсту'),
       row('Колесо мыши',mode,'В режиме сдвига Ctrl + колесо меняет масштаб.'),
       note('Два пальца двигают холст. Щипок меняет масштаб у указателя. Esc возвращает управление из прототипа.'));
@@ -495,7 +550,7 @@ window.atlasPreferences = (() => {
       note('На этом Mac сохраняются экраны личных проектов, версии, заметки, метки и переписка людей.'),
       note('Не входят общие проекты, примеры, рабочая папка, ответы ИИ, задания, служебные запросы и права доступа.'),
       note('До 256 МБ и 200 копий суммарно. Выключение автокопий не удаляет прежние.'));
-    form.append(panel);
+    form.append(...gated('backups',panel));
     let current,requestId=0;
     const time=at=>new Date(at).toLocaleString(document.documentElement.lang,{dateStyle:'medium',timeStyle:'short'});
     function restore(copy){
@@ -532,11 +587,35 @@ window.atlasPreferences = (() => {
       if(!signal.aborted&&ticket===requestId){current=result;renderState();}
       return result;
     }
-    request().catch(e=>{if(!signal.aborted)error.textContent=e.message;});
+    let available=false;
+    const reconcile=()=>{
+      const active=services.backups&&!window.atlasPagePaused;
+      if(available===active)return;
+      available=active;
+      const serial=++requestId;
+      if(active)request().catch(e=>{
+        if(!signal.aborted&&requestId===serial+1&&e.name!=='AbortError')error.textContent=e.message;
+      });
+    };
+    addEventListener('atlas-services-changed',reconcile,{signal});
+    addEventListener('atlas-page-paused',reconcile,{signal});
+    reconcile();
     window.addEventListener('atlas-language',renderState,{signal});
   }
   function notifications(){
     backups();
+    const offset=form.childElementCount;
+    notificationOptions();
+    gated('notifications',...Array.from(form.children).slice(offset),...actions.children);
+    if(board&&window.currentCatalogKey?.()===board){
+      const openBoardControl=id=>leave(()=>{dialog.close();document.getElementById(id).click();});
+      form.append(title('Данные проекта'),
+        row('Копия для показа',button('Скачать HTML',()=>openBoardControl('export')),'Только экраны и их ресурсы.'),
+        row('Полный проект',button('Скачать проект',()=>openBoardControl('exportProject')),'Включает версии, заметки и комментарии.'),
+        row('Предыдущие версии',button('История проекта',()=>openBoardControl('openVersions'))));
+    }else form.append(...gated('empty',note('Откройте или создайте проект в библиотеке.')));
+  }
+  function notificationOptions(){
     const p=data.profile,hide=toggle(p.hide_notifications);
     const start=input(p.quiet_start||'','time'),end=input(p.quiet_end||'','time');
     form.append(title('Уведомления'),note('Настройки действуют на этом Mac.'),
@@ -544,6 +623,7 @@ window.atlasPreferences = (() => {
       title('Тихие часы'),group('ap-grid',field('Начало',start),field('Окончание',end)),
       note('Оставьте оба поля пустыми, чтобы отключить тихие часы.'));
     submit('Сохранить уведомления',()=>{
+      if(!services.notifications)return;
       if(!start.value!==!end.value||start.value&&start.value===end.value){
         const invalid=!start.value?start:end;
         valid(invalid,'Укажите начало и окончание тихих часов или очистите оба поля.');return;
@@ -551,13 +631,6 @@ window.atlasPreferences = (() => {
       return save('profile',{hide_notifications:hide.checked,quiet_start:start.value,quiet_end:end.value},'Уведомления сохранены');
     });
     for(const el of [start,end])el.oninput=()=>{start.setCustomValidity('');end.setCustomValidity('');};
-    if(board&&window.currentCatalogKey?.()===board){
-      const openBoardControl=id=>leave(()=>{dialog.close();document.getElementById(id).click();});
-      form.append(title('Данные проекта'),
-        row('Копия для показа',button('Скачать HTML',()=>openBoardControl('export')),'Только экраны и их ресурсы.'),
-        row('Полный проект',button('Скачать проект',()=>openBoardControl('exportProject')),'Включает версии, заметки и комментарии.'),
-        row('Предыдущие версии',button('История проекта',()=>openBoardControl('openVersions'))));
-    }
   }
   function modelLabel(item){
     const same=data.models.filter(m=>m.name===item.name);
@@ -620,7 +693,7 @@ window.atlasPreferences = (() => {
         explanation.textContent='Вход проверяет Claude Code на этом Mac без запроса к модели. Атлас не получает токен.';
         details.append(group('ap-model-tools',login));
       }
-      models.update();
+      models.prepare();
     }
     function selectType(type,reset){
       Array.from(tiles.children).forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.type===type)));
@@ -868,6 +941,16 @@ window.atlasPreferences = (() => {
     if(state.enabled)diagnosticView('relays');
     else form.append(internetNotice());
     form.append(title('На этом Mac'),row('Пробная связь',node('span','',state.enabled?'Разрешена':'Выключена')));
+    if(!state.enabled&&state.portmap){
+      const port=toggle(true);
+      port.dataset.instant='';
+      port.onchange=()=>{
+        port.checked=true;
+        execute(()=>save('relay_portmap',{enabled:false}));
+      };
+      form.append(row('Автопроброс UDP-порта',port,
+        'Позволяет Атласу запросить открытие порта на роутере. Применяется после перезапуска приложения.'));
+    }
     if(state.url)form.append(row('Свой канал',literal(node('span','',ownerId(state.url))),state.running?'Канал запущен':'Канал остановлен'));
     if(guests.length){
       form.append(title('Каналы по приглашению'));

@@ -40,6 +40,7 @@ for resource in "$root"/ui/*.{js,css,png,ttf,LICENSE}; do
     cp "$resource" "$assets/ui/"
 done
 git archive --format=tar HEAD examples workspace | tar -xf - -C "$assets"
+cp "$root/examples/live.html" "$assets/examples/live.html"
 cp "$src/Info.plist" "$bundle/Contents/Info.plist"
 plutil -replace SUFeedURL -string "https://github.com/washka20/atlas/releases/latest/download/atlas-$(uname -m).xml" "$bundle/Contents/Info.plist"
 "$src/sparkle.sh" "$stage/sparkle"
@@ -62,14 +63,44 @@ CGO_ENABLED=0 go build -C server -mod=readonly -trimpath -buildvcs=false -o "$bi
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$stage/rust-target}"
 cargo build --locked --release --manifest-path internet/Cargo.toml
 install -m 755 "$CARGO_TARGET_DIR/release/atlas-internet" "$bin/atlas-internet"
+core_options=(--locked --release --manifest-path core/Cargo.toml)
+plugins_dir="${ATLAS_PLUGINS_DIR-$src/BundledPlugins}"
+if [[ -z "${ATLAS_PLUGINS_DIR+x}" && "${ATLAS_PLUGIN_DEV:-0}" == 1 ]]; then
+    plugins_dir="$root/../atlas-plugins/dist"
+fi
+# Pin the bytes actually included in this bundle, never an inherited digest.
+cp "$src/BundledPlugins/"*.LICENSE "$resources/"
+for name in artifacts canvas library discussions tasks assistants backups notifications tools lessons diagnostics team; do
+    key=$(printf '%s' "$name" | tr '[:lower:]' '[:upper:]')
+    package_var="ATLAS_${key}_PACKAGE"
+    hash_var="ATLAS_${key}_HASH"
+    unset "$hash_var"
+    file="atlas.$name.atlasplugin"
+    package="${!package_var-${plugins_dir:+$plugins_dir/$file}}"
+    [[ -n "$package" ]] || continue
+    if [[ ! -f "$package" || -L "$package" ]]; then
+        echo "Недоступен пакет $file" >&2
+        exit 1
+    fi
+    install -m 644 "$package" "$resources/$file"
+    hash=$(shasum -a 256 "$resources/$file" | cut -d' ' -f1)
+    export "$hash_var=$hash"
+done
+if [[ "${ATLAS_PLUGIN_DEV:-0}" == 1 ]]; then
+    core_options+=(--features plugin-dev)
+    touch "$resources/AtlasPluginDevelopment"
+fi
+cargo build "${core_options[@]}"
+install -m 755 "$CARGO_TARGET_DIR/release/atlas-core" "$bin/atlas-core"
 xcrun --sdk macosx swiftc -swift-version 5 -O -module-cache-path "$stage/module-cache" \
     -target "$(uname -m)-apple-macos14.0" -framework AppKit -framework WebKit -framework UserNotifications \
     -F "$bundle/Contents/Frameworks" -framework Sparkle -Xlinker -rpath -Xlinker '@executable_path/../Frameworks' \
-    "$src/main.swift" "$src/Updates.swift" -o "$bin/Atlas"
+    "$src/main.swift" "$src/Updates.swift" "$src/Recovery.swift" "$src/Plugins.swift" "$src/PluginManager.swift" \
+    "$src/Artifacts.swift" "$src/PluginUpdates.swift" -o "$bin/Atlas"
 
 plutil -lint "$bundle/Contents/Info.plist" "$resources"/{en,ru}.lproj/InfoPlist.strings
 find "$bundle/Contents" -type f \( -name '*.dylib' -o -name '*.so' -o -name Python \
-    -o -name Atlas -o -name atlas-host -o -name atlas-sync -o -name atlas-internet \) -print0 |
+    -o -name Atlas -o -name atlas-core -o -name atlas-host -o -name atlas-sync -o -name atlas-internet \) -print0 |
     xargs -0 xcrun otool -arch "$(uname -m)" -l |
     awk '
         /^\// {path=$0}
@@ -82,7 +113,7 @@ find "$bundle/Contents" -type f \( -name '*.dylib' -o -name '*.so' -o -name Pyth
         }
         END {if (bad || n<4) exit 1; print "Совместимых заголовков Mach-O:", n}
     '
-for executable in "$bin/atlas-host" "$bin/atlas-sync" "$bin/atlas-internet"; do
+for executable in "$bin/atlas-core" "$bin/atlas-host" "$bin/atlas-sync" "$bin/atlas-internet"; do
     xcrun lipo "$executable" -verify_arch "$(uname -m)"
     codesign --force --sign - --timestamp=none "$executable"
 done

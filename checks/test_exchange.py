@@ -34,7 +34,11 @@ class Client:
 
     def open(self):
         env = dict(os.environ, ATLAS_TESTING='1', ATLAS_STATE_DIR=str(self.path))
-        self.proc = subprocess.Popen([sys.executable,'-B',ROOT/'macOS/host.py','--root',ROOT,'--state',self.path,'--port','0'],
+        bundle=env.get('ATLAS_TEST_BUNDLE')
+        contents=Path(bundle)/'Contents' if bundle else None
+        command=[contents/'MacOS/atlas-host','--root',contents/'Resources/ROOT'] if contents else [
+            sys.executable,'-B',ROOT/'macOS/host.py','--root',ROOT]
+        self.proc = subprocess.Popen([*command,'--state',self.path,'--port','0'],
             stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,env=env)
         self.origin = self.proc.stdout.readline().strip()
         assert self.origin.startswith('http://127.0.0.1:')

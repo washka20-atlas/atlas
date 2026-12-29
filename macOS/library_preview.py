@@ -8,6 +8,7 @@ from urllib.parse import unquote
 SCREEN_FIELDS=('id','file','title','width','height','page','flow','section','variantOf')
 COVER_LIMIT=3
 SEARCH_LIMIT=8
+LARGE_RECORD=1 << 20
 CSS_REFS=re.compile(r"""@import\s+(?:url\(\s*)?["']([^"']+)["']|url\(\s*["']?([^"')]+)""",re.I)
 
 
@@ -122,20 +123,50 @@ def file_reader(db,space,key):
     return read
 
 
+def visual_package(db,rowid):
+    """Keep JSON1 reads per file so a single emoji cannot widen the entire board."""
+    row=db.execute("SELECT space FROM records WHERE rowid=? AND length(body)>=?",(rowid,LARGE_RECORD)).fetchone()
+    if not row:return None
+    base='$' if row[0]=='drafts' else '$.package'
+    fields=('screens','css','themes','kits','view')
+    paths=[base+'.'+field for field in fields]
+    raw=db.execute("SELECT json_extract(CAST(body AS TEXT),?,?,?,?,?) FROM records WHERE rowid=?",
+                   (*paths,rowid)).fetchone()[0]
+    package={key:value for key,value in zip(fields,json.loads(raw)) if value is not None}
+    files={}
+    for key,value,kind in db.execute("""SELECT f.key,f.value,f.type FROM records r,json_each(CAST(r.body AS TEXT),?) f
+                                   WHERE r.rowid=?""",(base+'.files',rowid)):
+        if not isinstance(key,str) or kind!='text':return None
+        files[key]=value
+    return dict(package,files=files)
+
+
 def library_index(db):
-    rows=db.execute("""SELECT space,k,rev,json_extract(CAST(body AS TEXT),
-        '$.kind','$.title','$.time','$.package.screens') FROM records WHERE space IN ('items','team-items')""")
+    rows=db.execute("""SELECT i.space,i.k,i.rev,json_extract(CAST(i.body AS TEXT),
+        '$.kind','$.title','$.time','$.package.screens'),d.k,d.rev,json_extract(CAST(d.body AS TEXT),'$.screens')
+        FROM records i LEFT JOIN records d ON i.space='items' AND d.space='drafts'
+        AND d.k='atlas-library-view:/index.html:'||i.k||':draft'
+        WHERE i.space IN ('items','team-items')""")
     result=[]
-    for space,key,rev,raw in rows:
+    for space,key,rev,raw,draft,draft_rev,stored in rows:
         kind,title,time,screens=json.loads(raw)
-        preview=dict(screens=screen_rows(screens,file_reader(db,space,key)))
-        result.append(dict(id=key,kind=kind,title=title,time=time,count=len(screens),rev=rev,preview=preview))
+        if stored:
+            screens=json.loads(stored)
+            if len(screens)!=1:kind='board'
+        load=file_reader(db,'drafts',draft) if stored else file_reader(db,space,key)
+        item=dict(id=key,kind=kind,title=title,time=time,count=len(screens),rev=rev,
+                  preview=dict(screens=screen_rows(screens,load)))
+        if stored:item.update(draftKey=draft,draftRev=draft_rev)
+        result.append(item)
     return result
 
 
 def library_view(db,space,key,query):
     view=query['view'][0]
     if view=='index' and space=='items' and not key:return library_index(db)
+    if view=='index' and space=='drafts' and not key:
+        return [r[0] for r in db.execute("""SELECT k FROM records WHERE space='drafts'
+            AND k GLOB 'atlas-library-view:/index.html:disk:*:draft'""")]
     if not key:raise ValueError('Выберите проект.')
     base='$' if space=='drafts' else '$.package'
     fields=('key','name','screens','css','themes','kits','view.theme','view.kit')

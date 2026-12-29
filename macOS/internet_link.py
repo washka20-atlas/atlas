@@ -28,6 +28,8 @@ def port(value):
 class Link:
     def __init__(self, binary, config):
         self.active=''
+        self.path=None
+        self.failed_relay=''
         self.relay=config.get('relay','auto')
         self.process = subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.DEVNULL, env={'PATH': '/usr/bin:/bin'})
@@ -44,7 +46,7 @@ class Link:
                 self.port = port(info.get('port')) if config['test'] else None
             else:
                 self.port = port(info.get('port'))
-            if not config['test']:
+            if not config['test'] or config['mode']=='guest':
                 threading.Thread(target=Link._watch,args=(weakref.ref(self),self.process.stdout),
                                  name='atlas-relay-status',daemon=True).start()
         except (OSError, ValueError, TypeError):
@@ -54,12 +56,15 @@ class Link:
     @staticmethod
     def _watch(ref,output):
         try:
-            while line:=output.readline(128):
+            while line:=output.readline(1024):
                 state=json.loads(line)
                 link=ref()
                 if not link or not isinstance(state,dict):return
-                active=state.get('active')
-                link.active=active if isinstance(active,str) and active in NODES else ''
+                if 'path' in state:
+                    link.path=(time.monotonic(),state['path'])
+                elif 'active' in state:
+                    active=state.get('active')
+                    link.active=active if isinstance(active,str) and active in NODES else ''
                 del link
         except (OSError,ValueError):
             link=ref()
@@ -90,7 +95,7 @@ class Link:
 
 class Internet:
     """Identity and consent are local. Peers never choose the listener or the destination port."""
-    def __init__(self, store):
+    def __init__(self, store, *, active=True):
         self.store = store
         self.binary = os.environ.get('ATLAS_INTERNET_BINARY')
         self.relay = os.environ.get('ATLAS_RELAY_BINARY')
@@ -103,10 +108,10 @@ class Internet:
         self.retired = weakref.WeakKeyDictionary()
         self.last_reset = {}
         with store.db(False) as db:
-            self.enabled = local(db, 'internet-enabled', False) is True
+            self.enabled = active and local(db, 'internet-enabled', False) is True
             self.url = local(db, 'internet-url', '')
         self.gateways=Gateways(self)
-        self.gateways.start()
+        if active:self.gateways.start()
 
     def links(self):
         # Retired routes can still hold a sibling stream or an active lease.
@@ -118,16 +123,19 @@ class Internet:
     def apply_relay(self):
         with self.lock:
             if not self.enabled or self.store.stopping.is_set():return
-            name=self.gateways.target or 'auto'
+            name=self.gateways.pool
             for link in self.links():
                 if not link:continue
+                # A successful local probe cannot confirm the route to this particular peer.
+                if self.gateways.choice=='auto' and link.failed_relay==name:continue
+                link.failed_relay=''
                 try:link.select_relay(name)
                 except (OSError,ValueError) as exc:
                     self.store.debug.record('relay','relay_switch',exc=exc,relay=name)
 
     def settings(self):
         running = bool(self.host and self.host.alive())
-        result = dict(available=self.available, enabled=self.enabled, hosting=bool(self.url),
+        result = dict(available=self.available, enabled=self.enabled, hosting=bool(self.url), portmap=self.gateways.portmap,
                       url=self.url, running=running)
         if self.test and running:
             result['test_port'] = self.host.port
@@ -178,9 +186,17 @@ class Internet:
                 self._stop_host()
                 raise
 
-    def new_link(self,**params):
-        if not self.test:params['relay']=self.gateways.target or 'auto'
-        return Link(self.binary,dict(test=self.test,**params))
+    def new_link(self,*,recovering=False,**params):
+        target=self.gateways.pool
+        failed=target if recovering and self.gateways.choice=='auto' else ''
+        link=Link(self.binary,dict(test=self.test,relay='auto' if failed else target,
+                                  portmap=self.use_portmap,**params))
+        link.failed_relay=failed
+        return link
+
+    @property
+    def use_portmap(self):
+        return not self.test and self.gateways.startup_portmap and self.gateways.portmap
 
     def route(self, url):
         with self.lock:
@@ -198,7 +214,7 @@ class Internet:
                 config = dict(mode='guest', peer=target.hostname)
                 if self.test:
                     config['test_port'] = port(int(os.environ.get('ATLAS_INTERNET_TEST_PORT', '0')))
-                self.guests[url] = self.new_link(**config)
+                self.guests[url] = self.new_link(recovering=current is None and url in self.last_reset,**config)
             return self.guests[url].port, self.guests[url]
 
     def renew(self, url, expected, manual=False):

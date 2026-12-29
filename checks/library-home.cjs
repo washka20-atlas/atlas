@@ -52,6 +52,21 @@ const {spawn}=require('node:child_process'),{once}=require('node:events'),{pathT
  await peer.locator('#libraryHome').click();await expectTab(peer,'Артефакты');
  await p.locator('#libraryHome').click();await expectTab(p,'Холсты');
  await filter(p,'Корзина').click();await p.reload();await expectTab(p,'Корзина');
+ if(base.startsWith('http')){
+   const id='import-reader',title='Личный HTML';
+   const pkg={schema:1,key:id,name:title,files:{'a.html':'<p>Personal</p>'},screens:[{id:'a',file:'a.html'}]};
+   const response=await fetch(origin+'/api/items?id='+id,{method:'POST',headers:{'X-Atlas-Client':'1','Content-Type':'application/json'},
+     body:JSON.stringify({rev:0,value:{id,title,kind:'artifact',time:Date.now(),count:1,package:pkg}})});
+   assert.ok(response.ok);
+   await p.addInitScript(()=>{window.openedArtifacts=[];Object.defineProperty(window,'webkit',{value:{messageHandlers:{
+     atlasArtifacts:{postMessage:value=>window.openedArtifacts.push(value)}
+   }}})});
+   await p.goto(base+'library.html');await filter(p,'Артефакты').click();
+   await p.getByRole('link',{name:'Открыть '+title,exact:true}).click();
+   assert.deepEqual(await p.evaluate(()=>window.openedArtifacts),[id]);
+   assert.ok(new URL(p.url()).searchParams.has('library'));
+   console.log('PASS native personal artifact route, library stays in place');
+ }
  await ctx.close();console.log('PASS',engine.name(),base.startsWith('file')?'offline':'host','active canvases, idle, artifact, mouse, modified click, middle button, keyboard and native toolbar dispatch');
  }
  }finally{await b.close();}

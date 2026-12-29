@@ -16,18 +16,24 @@ window.createAtlasModelPicker=({saved,provider,address,secret,path,signal,clearP
   refresh.type=alternate.type='button';alternate.hidden=true;
   label.append(caption,select);tools.append(status,alternate,refresh);
   box.append(label,tools);
-  let timer,active,previous='',uncommittedKey=false;
+  let active,previous='';
   const aliases={default:'По умолчанию в программе',sonnet:'Sonnet',opus:'Opus',haiku:'Haiku',fable:'Fable'};
   const cli=()=>['codex','claude'].includes(provider.value);
   const changed=()=>saved.kind!==provider.value||(cli()?saved.path||'':saved.url)!==(cli()?path:address).value.trim();
   const savedKey=()=>saved.has_secret&&!changed();
 
   function cancel(){
-    clearTimeout(timer);timer=null;
+
     active?.abort();active=null;
     select.removeAttribute('aria-busy');
   }
   signal.addEventListener('abort',cancel,{once:true});
+  function stop(){
+    if(!active||!window.atlasPagePaused&&window.atlasServices?.assistants!==false)return;
+    cancel();message('Для загрузки моделей нажмите «Обновить список».');
+  }
+  addEventListener('atlas-page-paused',stop,{signal});
+  addEventListener('atlas-services-changed',stop,{signal});
   function message(text,warning=false){
     status.textContent=t(text);status.classList.toggle('ap-problem',warning);
   }
@@ -71,20 +77,20 @@ window.createAtlasModelPicker=({saved,provider,address,secret,path,signal,clearP
     if(response.source==='aliases')return 'Имена Claude Code. Доступ зависит от вашей подписки.';
     return 'Доступно моделей: '+count;
   }
-  async function load(explicit=false){
+  async function load(){
     if(signal.aborted)return;
     cancel();
     if(!ready()){
       const missing=saved.has_secret&&changed()&&!secret.value;
-      if(explicit&&missing){
+      if(missing){
         secret.setCustomValidity(t('Для другого адреса введите новый ключ.'));secret.reportValidity();
       }
       message(missing?'Для другого адреса введите новый ключ.':
-        provider.value==='ollama'?'Укажите адрес Ollama на этом Mac.':'Список загрузится после ввода адреса и ключа API.',explicit);
+        provider.value==='ollama'?'Укажите адрес Ollama на этом Mac.':'Список загрузится после ввода адреса и ключа API.',true);
       return;
     }
     manualEntry(false);alternate.hidden=true;
-    if(explicit)clearProbe();
+    clearProbe();
     const request=new AbortController();active=request;
     select.setAttribute('aria-busy','true');
     message('Загружаем модели…');
@@ -115,25 +121,14 @@ window.createAtlasModelPicker=({saved,provider,address,secret,path,signal,clearP
       if(active===request){active=null;select.removeAttribute('aria-busy');}
     }
   }
-  function update(delay=350){
+  function prepare(){
     reset();
-    if(!ready()){load();return;}
-    message('Загружаем модели…');
-    timer=setTimeout(()=>load(),delay);
+    message('Для загрузки моделей нажмите «Обновить список».');
   }
   alternate.onclick=()=>{clearProbe();manualEntry(manual.hidden);(manual.hidden?select:manual).focus();};
-  refresh.onclick=()=>load(true);
-  address.oninput=()=>{secret.value='';update();};
-  path.oninput=()=>update();
-  secret.oninput=e=>{
-    uncommittedKey=!!secret.value&&e.inputType!=='insertFromPaste'&&!(e.data?.length>1);
-    if(!uncommittedKey)update();
-    else{reset();message('Завершите ввод ключа, чтобы загрузить список.');}
-  };
-  secret.onchange=()=>{
-    if(!uncommittedKey)return;
-    uncommittedKey=false;update(0);
-  };
-  return {box,update,loading:()=>!!timer||!!active,value:()=>manual.hidden?select.value:manual.value.trim(),
+  refresh.onclick=load;
+  address.oninput=()=>{secret.value='';prepare();};
+  path.oninput=secret.oninput=prepare;
+  return {box,prepare,loading:()=>!!active,value:()=>manual.hidden?select.value:manual.value.trim(),
     focus:()=>{(manual.hidden?select.disabled?refresh:select:manual).focus();}};
 };

@@ -6,7 +6,7 @@ window.createAtlasFeed=function(root,ui){
   const nav=window.atlasScope;
   const toolbar=el('div','feed-tools'),body=el('div','feed-rows');
   const tasks=el('section');tasks.id='atlasTasks';tasks.hidden=true;
-  const queue=window.atlasCollab.createQueue(tasks,home);
+  let queue;
   let page='',scope='',box,projects=[],taskVisible=false;
   const title=entry=>rawNode('strong','',entry.title);
   const projectOf=id=>projects.find(p=>p.board===id);
@@ -62,7 +62,8 @@ window.createAtlasFeed=function(root,ui){
     if(fresh.length)body.append(el('h2','','Начать обсуждение'));
     for(const p of fresh)body.append(conversation({board:p.board,action:'message'},
       rawNode('strong','',p.title),el('small','',p.role?'Написать команде':'Оставить заметку')));
-    if(!projects.length)body.append(button('Создать проект',home,'primary'),button('Войти по приглашению',()=>open('join')));
+    if(!projects.length)body.append(button('Создать проект',home,'primary'));
+    if(!projects.length&&nav.services.team)body.append(button('Войти по приглашению',()=>open('join')));
   }
   function inbox(){
     const incoming=box.inbox.filter(entry=>!scope||entry.board===scope);
@@ -123,6 +124,7 @@ window.createAtlasFeed=function(root,ui){
       taskVisible=false;
       body.append(el('p','hub-quiet','Проект больше недоступен.'),button('Все проекты',()=>ui.navigate(page)));
     }else if(page==='work'){
+      queue??=window.atlasCollab.createQueue(tasks,home);
       queue.update(null,{...overview,projects:[...projects,...overview.projects.filter(p=>!nav.available(p))]});
       if(!taskVisible)queue.show({...restore?.tasks,scope});
       taskVisible=true;
@@ -137,5 +139,5 @@ window.createAtlasFeed=function(root,ui){
     const focus=document.activeElement?.closest('[data-focus]')?.dataset.focus;
     return {focus,tasks:taskVisible?queue.capture():null};
   }
-  return {show,hide,capture,source:()=>taskVisible&&queue.chosen()?'task':page};
+  return {show,hide,capture,suspend:value=>queue?.suspend(value),source:()=>taskVisible&&queue.chosen()?'task':page};
 };

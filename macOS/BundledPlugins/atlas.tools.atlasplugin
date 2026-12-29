@@ -1,0 +1,1 @@
+{"manifest":{"id":"atlas.tools","name":"Инструменты","version":"0.1.0","api":1,"dataVersion":1,"panel":"service","permissions":["tools.use"],"dependencies":[],"commands":[]},"js":"","css":""}

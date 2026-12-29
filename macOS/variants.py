@@ -120,7 +120,7 @@ def update_pages(manifest,rows,args):
     manifest['pages']=names
     return {'page':page}
 
-def run(db,root,board,path,args,*,inplace=False):
+def run(db,root,board,path,args,*,inplace=False,journal=None):
     import bridge,catalog
     if inplace and (board=='board:atlas-desktop-workspace' or args.get('action')!='edit'):
         raise ValueError('В рабочей папке можно создать только вариант рядом.')
@@ -160,24 +160,50 @@ def run(db,root,board,path,args,*,inplace=False):
                     manifest['screens'].insert(min(entry['index'],len(manifest['screens'])),entry['screen'])
                 bridge.dump(work/'screens.json',manifest)
                 return {'id':sid}
+            pending=journal and journal['result']
+            if pending:
+                screen=pending['screen']
+                file=screen['file']
+                if file in pkg['files'] and digest(pkg['files'][file])==pending['sha256']:
+                    if any(s['file']==file and s.get('id')==screen['id'] for s in manifest['screens']):
+                        return pending
+                    if args['action']!='create' or any(s['file']==file or s.get('id')==screen['id']
+                                                      for s in manifest['screens']):
+                        raise ValueError('Вариант изменился. Проверьте рабочую папку.')
+                    # The file landed before the manifest. Recompute the same variant under the lock.
+                    pkg['screens']=[s for s in pkg['screens'] if s['file']!=file]
+                    del pkg['files'][file]
             res=change(pkg,args)
+            if pending and res!=pending:
+                raise ValueError('Рабочая папка изменилась во время повтора.')
             if args['action']!='read':
                 screen=res['screen'];file=screen['file'];dest=bridge.safe(work,file)
-                if args['action']=='create' and dest.exists():raise ValueError('Файл варианта уже существует.')
-                bridge.atomic(dest,pkg['files'][file])
+                landed=args['action']=='create' and dest.exists()
+                if landed and not pending:raise ValueError('Файл варианта уже существует.')
+                if journal and not pending:
+                    # A filesystem write cannot roll back with SQLite. Preserve its intended ID and backup first.
+                    db.execute('INSERT INTO legacy_file_intents VALUES (?,?,?)',
+                               (journal['id'],journal['digest'],json.dumps(res)))
+                    db.commit()
+                if not landed:bridge.atomic(dest,pkg['files'][file])
                 if args['action']=='create':
                     try:
                         entries=manifest['screens'];source=next(s for s in pkg['screens'] if s['id']==screen['variantOf'])
                         pos=next((i+1 for i,s in enumerate(entries) if s['file']==source['file']),len(entries))
                         entries.insert(pos,{k:v for k,v in screen.items() if k!='targets'});bridge.dump(work/'screens.json',manifest)
                     except Exception:
-                        dest.unlink();raise
+                        if not landed:dest.unlink()
+                        raise
             return res
     item=query.get('item',[None])[0]
     if item and item!=board:raise ValueError('Выбран другой холст.')
     row=record(db,'items',item) if item else None
     if row:
         pkg=row['package'];space='items';key=item
+        if not item.startswith('shared-'):
+            draft_key='atlas-library-view:/index.html:'+item+':draft'
+            draft=record(db,'drafts',draft_key)
+            if draft:space,key,pkg='drafts',draft_key,draft
     else:
         rel=item.removeprefix('disk:') if item and item.startswith('disk:') else unquote(loc.path.lstrip('/'))
         if item and not item.startswith('disk:'):raise ValueError('Холст не найден.')
@@ -198,6 +224,6 @@ def run(db,root,board,path,args,*,inplace=False):
             write(db,space,key,row)
         else:
             write(db,space,key,pkg)
-            if board.startswith('board:'):
+            if not row and board.startswith('board:'):
                 write(db,'items',board,{'id':board,'kind':'board','title':pkg.get('name',board),'package':pkg,'count':len(pkg['screens']),'time':int(time.time()*1000)})
     return res

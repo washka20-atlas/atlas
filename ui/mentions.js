@@ -16,8 +16,8 @@ window.bindAtlasMentions=function(input,state,raw,connect){
 
   function candidates(){
     const {room,models}=state(),counts=new Map();
-    const rows=models.map(m=>({...m,disabled:!m.actions.includes('reply')&&!m.actions.includes('variant')}));
-    if(room?.peer&&room.state==='active'){
+    const rows=(window.atlasScope.services.ask?models:[]).map(m=>({...m,disabled:!m.actions.includes('reply')&&!m.actions.includes('variant')}));
+    if(window.atlasScope.services.team&&room?.peer&&room.state==='active'){
       const name=room.peer_name;
       rows.push({peer:true,name:name&&name!=='Этот Mac'?name:window.atlasLanguage.t('Коллега')});
     }
@@ -117,7 +117,7 @@ window.bindAtlasMentions=function(input,state,raw,connect){
   }
   function show(manual=false){
     close();
-    if(input.disabled||!input.isConnected)return;
+    if(window.atlasPagePaused||!window.atlasScope.services.discussions||input.disabled||!input.isConnected)return;
     const caret=input.selectionStart,part=input.value.slice(0,caret);
     const match=part.match(/(?:^|[\s([{«"‘“,;:])@([^@\n]{0,90})$/u);
     if(!manual&&!match)return;

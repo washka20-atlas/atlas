@@ -87,6 +87,9 @@ class RelayDecisions(unittest.TestCase):
         self.assertEqual(gateways.winner([{**eu,'https':None},us]),'use')
         self.assertEqual(gateways.winner([{**eu,'ping':None,'loss':None}]),'eu')
         self.assertEqual(gateways.winner([gateways.blank('eu')]),'')
+        self.assertEqual(gateways.winner([eu,{**us,'udp':177}],'eu'),'use')
+        self.assertEqual(gateways.winner([{**eu,'udp':369},{**us,'udp':154}]),'use')
+        self.assertEqual(gateways.winner([eu,{**us,'https':None,'udp':42}]),'eu')
 
     def test_partial_loss_is_rechecked_and_both_rounds_count(self):
         sample='64 bytes: time=61.1 ms\n10 packets transmitted, 9 packets received, 10.0% packet loss\n'
@@ -110,13 +113,23 @@ class RelayDecisions(unittest.TestCase):
                 with self.assertRaises(urllib.error.HTTPError):client.call('relay_scan')
                 client.call('internet_start',consent=True,host=False)
                 data=eventually(lambda:client.call('relay_status'),lambda r:not r['checking'])
-                self.assertEqual(data['target'],'eu')
+                self.assertEqual(data['target'],'use')
+                self.assertEqual(data['nat']['mapping'],'stable')
+                self.assertFalse(data['portmap'])
+                with self.assertRaises(urllib.error.HTTPError):client.call('relay_portmap',enabled=True)
+                pending=client.call('relay_portmap',enabled=True,consent=True)
+                self.assertTrue(pending['portmap'] and pending['portmap_pending'])
                 for bad in ['https://other.invalid','other',None,42,[]]:
                     with self.assertRaises(urllib.error.HTTPError):client.call('relay_select',choice=bad)
                 self.assertEqual(client.call('relay_select',choice='usw')['target'],'usw')
                 client.close();client.open()
                 self.assertEqual(client.call('relay_status')['choice'],'usw')
+                self.assertTrue(client.call('settings')['internet']['portmap'])
                 client.call('internet_stop')
                 self.assertFalse(client.call('relay_status')['enabled'])
+                self.assertFalse(client.call('relay_portmap',enabled=False)['portmap'])
+                with self.assertRaises(urllib.error.HTTPError):client.call('relay_portmap',enabled=True,consent=True)
+                client.close();client.open()
+                self.assertFalse(client.call('relay_status')['portmap'])
             finally:
                 client.close()

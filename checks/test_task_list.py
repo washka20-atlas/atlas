@@ -19,7 +19,6 @@ class TaskList(unittest.TestCase):
         store = Store(Path(temp.name) / 'tasks.db')
         api = Jobs(SimpleNamespace(store=store))
         with store.db() as db:
-            db.execute("CREATE TABLE records (k TEXT, space TEXT, body BLOB)")
             for board, rid, model in [('a','first','one'), ('a','first','two'), ('b','first','two'), ('a','next','one')]:
                 db.execute("""INSERT INTO team_jobs
                     (board,id,request,actor,executor,model,label,task,phase,screen,title,state,step,updated,output,grant,expires)
@@ -42,7 +41,7 @@ class TaskList(unittest.TestCase):
             db.execute("UPDATE team_jobs SET state='permission', executor='remote' WHERE board='b'")
             _, pending = api.dashboard(db)
             self.assertEqual([(row['request'],row['board']) for row in pending], [('next','a')])
-            db.execute("""INSERT INTO records VALUES ('a','library-meta','{"trashed":true}'),
+            db.execute("""INSERT INTO records(k,space,body) VALUES ('a','library-meta','{"trashed":true}'),
                                                       ('b','library-meta','{"purged":true}')""")
             self.assertEqual(api.dashboard(db), ([],[]))
 

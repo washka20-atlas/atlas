@@ -84,6 +84,14 @@
   });
   const shell=window.createAtlasHub(hub);
   document.body.append(hub);
+  let removal=null,busy=false;
+  window.atlasFlushLibrary=async(suspend=false)=>{
+    await Promise.all([shell.pending,saveQueue,writeQueue]);
+    return !busy&&!failedSaves.size&&(suspend||(!shell.unsaved&&!document.querySelector('dialog[open]')));
+  };
+  const driver=await window.mountAtlasLibrary?.(hub,()=>render(true));
+  let handlers;
+  const available=(row,state=handlers)=>!driver||state?.[row.kind==='artifact'?'artifacts':'canvas']===true;
   const openFolderButton=el('button','','Открыть папку проекта…');
   openFolderButton.title='Открыть папку с HTML отдельным холстом';
   openFolderButton.onclick=()=>byId('dir').click();byId('hub-imports').append(openFolderButton);
@@ -121,6 +129,12 @@
   hub.addEventListener('click',e=>{
     const a=e.target.closest('a[href]');if(!a || e.defaultPrevented || e.button!==0 || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || a.target || a.hasAttribute('download'))return;
     if(a.origin!==location.origin)return;
+    const item=new URL(a.href).searchParams.get('item');
+    const plugin=window.webkit?.messageHandlers?.atlasArtifacts;
+    if(plugin && location.pathname==='/index.html' && qs.has('library') && item && !item.startsWith('disk:') &&
+       rows.some(row=>row.kind==='artifact'&&row.id===item&&!row.trashed&&available(row))){
+      e.preventDefault();plugin.postMessage(item);return;
+    }
     e.preventDefault();goToScene(a.href,shell.pending).catch(report);
   });
   window.atlasAppearance.bind(hub.querySelector("select[data-atlas-appearance]"));
@@ -169,6 +183,8 @@
     if(!shell.privateView||cover.querySelector('iframe'))cover.replaceChildren();
   }
   async function showCover(cover,row,screen){
+    if(window.atlasPagePaused)return;
+    if(!available(row))return;
     let p=row.preview||row.package;
     if(!p?.screens.length){cover.append(el('span','libplaceholder','Пустой холст'));return;}
     const selected=screen||p.screens.find(s=>s.id===shell.cover(row));
@@ -196,10 +212,8 @@
   const emptyTrash=el('button','empty-trash','Очистить корзину');
   emptyTrash.type='button';
   hub.querySelector('.libtools .right').prepend(emptyTrash);
-  emptyTrash.onclick=()=>{
-    const targets=rows.filter(row=>row.trashed);
-    if(targets.length)confirmPurge(targets,true);
-  };
+  let visibleTrash=[];
+  emptyTrash.onclick=()=>confirmPurge(visibleTrash,true);
   const groups=new Map(),emptyMessage=el('p','libempty');
   results.append(emptyMessage);
   for(const [type,title] of [['board','Холсты'],['artifact','HTML-артефакты']]){
@@ -207,7 +221,7 @@
   }
   let renderedMode='';
   function fingerprint(row){
-    return JSON.stringify([row.metaId||row.id,row.title,row.time,row.rev,row.count,row.trashed,row.ticket,
+    return JSON.stringify([row.metaId||row.id,row.title,row.time,row.rev,row.draftRev,row.count,row.trashed,row.ticket,available(row),
       shell.cover(row),shell.privateView,shell.pinned(row),shell.isUnread(row),shell.members(row),shell.identity(row)]);
   }
   const sizing=new ResizeObserver(entries=>{
@@ -228,12 +242,13 @@
     }
   }
   function render(animate=false){
+    if(window.atlasPagePaused)return;
     const from=new Map(),moving=animate===true && sceneReady && !motionPreference.matches;
     if(moving)for(const card of results.querySelectorAll('.libentry')){
       const r=card.getBoundingClientRect();if(nearView(r))from.set(card.dataset.key,r);
     }
     emptyTrash.hidden=kind!=='trash';
-    emptyTrash.disabled=!rows.some(row=>row.trashed);
+    visibleTrash=[];emptyTrash.disabled=true;
 
     const active=rows.filter(x=>!x.trashed);
     byId('libstats').textContent=[qty(active.filter(x=>x.kind==='board').length,boardWords),qty(active.filter(x=>x.kind==='artifact').length,artWords)].join(' · ');
@@ -241,7 +256,11 @@
     shell.displayMode(toggle,mode);toggle.title=labels[mode];toggle.setAttribute('aria-label',labels[mode]);
     shell.filter(query.value,kind,rows);
     if(window.atlasHost&&(byId('hub-catalog').hidden||document.hidden)){pauseCovers();return;}
-    const found=shell.ordered(rows.filter(x=>shell.inScope(x,kind)&&shell.matches(x,query.value)));
+    const found=shell.select(rows,kind,query.value);
+    if(kind==='trash'){
+      visibleTrash=found.filter(row=>row.trashed&&available(row));
+      emptyTrash.disabled=!visibleTrash.length;
+    }
     emptyMessage.hidden=!!found.length;
     emptyMessage.textContent=query.value?'По этому запросу ничего не найдено.':kind==='trash'?'Корзина пуста.':kind==='shared'?'Здесь пока нет общих проектов. Войдите по приглашению или пригласите коллегу из меню проекта.':!active.length?'Создайте первый холст, откройте папку с HTML или импортируйте сохранённый проект.':'Здесь пока нет элементов этого типа.';
     for(const [type,{heading,grid}] of groups){
@@ -270,6 +289,11 @@
         const cover=el('div','libcover');cover.setAttribute('aria-hidden','true');cover.inert=true;cover._row=row;
         const meta=el('div','libmeta'),details=el('small');
         details.append(row.kind==='artifact'?'HTML':qty(row.count,screenWords),' · ',window.atlasLanguage.date(row.time));
+        if(!available(row)){
+          const label=window.atlasLanguage.lang==='en'?(row.kind==='artifact'?'Requires Artifacts':'Requires Canvas'):
+            (row.kind==='artifact'?'Нужны Артефакты':'Нужен Canvas');
+          details.prepend(el('span','hub-access',label),' · ');
+        }
         meta.append(rawNode('strong','',row.title),details);
         card.append(cover,meta);shell.decorate(card,row);entry.append(card);
         if(row.trashed){
@@ -325,8 +349,15 @@
     const footer=el('footer'),cancel=el('button','','Отмена');cancel.onclick=()=>dialog.close();
     footer.append(cancel);dialog.append(footer);dialog.onclose=()=>{Promise.allSettled(dialog.getAnimations().map(a=>a.finished)).then(()=>dialog.remove());};hub.append(dialog);dialog.showModal();
   }
-  async function refresh(animate=false){const request=++refreshId;let local=[],metadata=[];
-    try{[local,metadata]=await Promise.all([window.atlasHost?window.atlasHost.api('items?view=index'):entryIO('getAll'),catalogMeta()]);}
+  async function refresh(animate=false){const request=++refreshId;let local=[],metadata=[],diskDrafts;
+    if(window.atlasPagePaused)return;
+    try{
+      const [items,meta,status,keys]=await Promise.all([window.atlasHost?window.atlasHost.api('items?view=index'):entryIO('getAll'),
+        catalogMeta(),driver&&window.atlasHost.api('handlers'),driver&&window.atlasHost.api('drafts?view=index')]);
+      if(request!==refreshId)return;
+      local=items;metadata=meta;handlers=status;
+      if(keys)diskDrafts=new Set(keys);
+    }
     catch{
       if(rows.length){if(!renderedMode)render();tell('Не удалось обновить библиотеку.');return;}
       tell('Хранилище недоступно. Показаны файлы с диска.');
@@ -334,8 +365,10 @@
     const duplicateIds=new Set(),shown=[],saved=new Map(metadata.map(v=>[v.id,v]));
     for(const card of disk){
       let draft=null,draftKey,rev;
-      if(card.seedKey){
-        const key='atlas-v1:'+new URL(card.href,location.href).pathname+':'+card.seedKey+':draft';
+      if(card.seedKey||card.kind==='artifact'){
+        const key=card.seedKey?'atlas-v1:'+new URL(card.href,location.href).pathname+':'+card.seedKey+':draft':
+          'atlas-library-view:'+location.pathname+':'+card.id+':draft';
+        if(!card.seedKey&&diskDrafts&&!diskDrafts.has(key)){shown.push(card);continue;}
         try{
           if(window.atlasHost){
             draftKey=key;
@@ -347,6 +380,10 @@
         }catch{tell('Не удалось загрузить сведения о проекте.');}
       }
       if(draft?.screens&&(draftKey||draft.files)){
+        if(!card.seedKey){
+          shown.push({...card,kind:draft.screens.length===1?'artifact':'board',count:draft.screens.length,preview:draft,draftKey,draftRev:rev});
+          continue;
+        }
         const copyId='board:'+draft.key,copy=local.find(r=>r.id===copyId);
         const previous=saved.get(copyId);
         const diskDraft=draft.key===card.seedKey&&(copy||!previous||previous.purged||saved.has(card.id));
@@ -418,7 +455,6 @@
   }
   document.addEventListener('click',e=>{for(const menu of hub.querySelectorAll('.libmore[open]'))if(!menu.contains(e.target))menu.open=false;});
   hub.addEventListener('keydown',e=>{if(e.key==='Escape'){const menu=e.target.closest('.libmore[open]');if(menu){menu.open=false;menu.querySelector('summary').focus();}}});
-  let removal=null,busy=false;
   const prompt=el('dialog','purge-dialog');prompt.setAttribute('aria-labelledby','purge-title');prompt.setAttribute('aria-describedby','purge-copy');
   const heading=el('h2','','Удалить навсегда?');heading.id='purge-title';
   const explanation=el('p');explanation.id='purge-copy';
@@ -426,17 +462,18 @@
   cancel.autofocus=true;buttons.append(cancel,confirm);prompt.append(heading,explanation,buttons);hub.append(prompt);
   function confirmPurge(items,bulk){
     if(busy||prompt.open||!items.length)return;
-    const targets=items.map(row=>({id:row.metaId||row.id,title:row.title,ticket:row.ticket}));
+    const targets=items.map(row=>({id:row.metaId||row.id,title:row.title,kind:row.kind,ticket:row.ticket,
+      snapshot:driver&&!row.seedKey?{rev:row.id.startsWith('disk:')?0:row.rev,draftRev:row.draftRev||0}:undefined}));
     removal={targets,bulk};
     heading.textContent=bulk?'Очистить корзину?':'Удалить навсегда?';
     confirm.textContent=bulk?'Очистить корзину':'Удалить навсегда';
     if(bulk){
       const boards=items.filter(row=>row.kind==='board').length,artifacts=items.length-boards;
       const counts=[boards&&qty(boards,boardWords),artifacts&&qty(artifacts,artWords)].filter(Boolean);
-      explanation.replaceChildren('В корзине ',counts[0]);
+      explanation.replaceChildren('Будет удалено: ',counts[0]);
       if(counts.length===2)explanation.append(' и ',counts[1]);
       explanation.append('. После очистки восстановление невозможно.');
-      if(query.value.trim())explanation.append(' Поиск не ограничивает очистку.');
+      if(rows.filter(row=>row.trashed).length>items.length)explanation.append(' Остальные элементы останутся в корзине.');
     }else{
       explanation.textContent='«'+targets[0].title+'» будет удалён из библиотеки. Восстановить его из корзины будет невозможно.';
     }
@@ -452,9 +489,11 @@
     const {targets,bulk}=removal;busy=true;confirm.disabled=cancel.disabled=true;
     let completed=0,firstError;
     try{
+      const current=bulk&&driver?await window.atlasHost.api('handlers'):null;
       for(const target of targets){
         try{
-          await purgeCatalogEntry(target.id,target.ticket);
+          if(current&&!available(target,current))throw Error('Обработчик документа отключён.');
+          await purgeCatalogEntry(target.id,target.ticket,target.snapshot);
           completed++;
         }catch(error){firstError??=error;}
       }
@@ -489,8 +528,9 @@
     n.onerror=()=>{n.remove();tell('Не удалось прочитать каталог HTML.');refresh().catch(report);};
     document.head.append(n);}
   window.addEventListener('pageshow',event=>{if(event.persisted)reloadIndex();});
-  document.addEventListener('visibilitychange',()=>{if(!document.hidden)reloadIndex();else if(window.atlasHost)pauseCovers();});
-  shell.start({href,refresh,setFilter,render:filterResults,cover:showCover,readScreens,byKey:()=>rows,query,
+  window.addEventListener('atlas-page-paused',e=>{if(e.detail){++refreshId;pauseCovers();}});
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!window.atlasPagePaused)reloadIndex();else if(window.atlasHost)pauseCovers();});
+  shell.start({href,refresh,setFilter,render:filterResults,cover:showCover,readScreens,byKey:()=>rows,query,driver,available,
     reset:()=>{query.value='';tabs.firstElementChild.click();},openForm,move});
   await refresh();enterScene();
 })().catch(err=>{report(err);if(new URLSearchParams(location.search).has('item')){const b=el('a','','Вернуться в библиотеку');b.href='library.html';byId('projectname').replaceChildren(b);}});

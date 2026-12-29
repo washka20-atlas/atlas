@@ -53,7 +53,7 @@ window.createAtlasLive=function(ui,{options,tool,editable,drawVotes,refreshBallo
     c.panel.style.setProperty('--live-top',Math.round(top)+'px');
   }
   function layout(){
-    if(!card||paintID||!canvas||document.hidden)return;
+    if(!card||paintID||!canvas||document.hidden||window.atlasPagePaused||!window.atlasScope.services.discussions)return;
     paintID=requestAnimationFrame(()=>{
       paintID=0;
       if(!card)return;
@@ -197,11 +197,12 @@ window.createAtlasLive=function(ui,{options,tool,editable,drawVotes,refreshBallo
       input.style.height='auto';
       input.style.height=input.scrollHeight+'px';
       const pick=c.picker.read();
-      const helper=!!(pick.targets.length||pick.ambiguous);
+      const helper=window.atlasScope.services.ask&&!!(pick.targets.length||pick.ambiguous);
+      mention.hidden=!window.atlasScope.services.ask&&!(window.atlasScope.services.team&&state.room?.peer);
       input.placeholder=c.id||c.note?'Ответить в ветке…':'Написать комментарий…';
       const title=helper?(pick.targets.length>1?'Запустить двоих':'Проверить запрос'):c.id||c.note?'Ответить':'Оставить комментарий';
       send.setAttribute('aria-label',title);send.title=title;
-      label.textContent=title;ask.hidden=helper;
+      label.textContent=title;ask.hidden=helper||!window.atlasScope.services.ask;
       label.hidden=placement.hidden=!helper;arrow.toggleAttribute('hidden',helper);
       placement.onchange();
       send.disabled=!!c.sending||!input.value.trim();
@@ -211,7 +212,7 @@ window.createAtlasLive=function(ui,{options,tool,editable,drawVotes,refreshBallo
         else sessionStorage.removeItem(key);
       }catch{error.textContent='Черновик доступен до закрытия окна.';error.hidden=false;}
     }
-    input.oninput=refresh;
+    input.oninput=c.refresh=refresh;
     input.onkeydown=e=>{
       if(!e.defaultPrevented&&e.key==='Enter'&&!e.shiftKey&&!e.isComposing){
         e.preventDefault();form.requestSubmit();
@@ -269,7 +270,7 @@ window.createAtlasLive=function(ui,{options,tool,editable,drawVotes,refreshBallo
     if(bot)line.append(el('small','live-ai','ИИ'));
     else if(mine&&name!==t('Вы'))line.append(el('small','','вы'));
     line.append(window.atlasLanguage.date(item.at,'clock'));body.append(line);
-    if(item.kind==='ask'&&!item.isRoot){
+    if(window.atlasScope.services.tasks&&item.kind==='ask'&&!item.isRoot){
       const task=action('Открыть задачу',()=>ui.openRequest(current(),item.id));
       line.append(task);
     }
@@ -538,14 +539,14 @@ window.createAtlasLive=function(ui,{options,tool,editable,drawVotes,refreshBallo
     c.historical=table.get(c.anchor.id)?.version!==c.anchor.version;
     c.old.hidden=!c.historical;
     layout();
-    if(c.screens.length){drawVotes(c.vote,c.screens,table);showPair(c,table);}
+    if(window.atlasScope.services.tasks&&c.screens.length){drawVotes(c.vote,c.screens,table);showPair(c,table);}
     if(c.undo){
       const a=c.proposal.anchor;
       c.undo.disabled=!editable()||table.get(a.id)?.version!==a.version;
     }
   }
   document.addEventListener('keydown',e=>{
-    if(!card||e.key!=='Escape'||e.defaultPrevented||document.querySelector('dialog[open],.at-suggestions'))return;
+    if(layer.hidden||!card||e.key!=='Escape'||e.defaultPrevented||document.querySelector('dialog[open],.at-suggestions'))return;
     e.preventDefault();close(true);
   },true);
   addEventListener('atlas-language',()=>{
@@ -554,5 +555,23 @@ window.createAtlasLive=function(ui,{options,tool,editable,drawVotes,refreshBallo
   });
   addEventListener('pagehide',()=>close());
   document.addEventListener('visibilitychange',layout);
-  return {open,close,thread,mode,update,ballots,canvasWidth,screenIds:()=>[...activity.screenIds(),...(card?[card.anchor.id,...card.screens.map(s=>s.id)]:[])]};
+  function suspend(value,isCanvas){
+    const wasHidden=layer.hidden;
+    layer.hidden=value;
+    canvas=isCanvas&&!value;
+    if(value){
+      ++opening;card?.picker?.close();
+      if(paintID)cancelAnimationFrame(paintID);
+      paintID=0;
+    }else{
+      if(wasHidden)activity.mode(canvas);
+      if(card){
+        card.picker?.close();card.refresh();
+        if(!window.atlasScope.services.tasks)card.vote.hidden=true;
+        layout();
+      }
+    }
+    if(wasHidden!==value)activity.suspend(value);
+  }
+  return {suspend,open,close,thread,mode,update,ballots,canvasWidth,screenIds:()=>[...activity.screenIds(),...(card?[card.anchor.id,...card.screens.map(s=>s.id)]:[])]};
 };

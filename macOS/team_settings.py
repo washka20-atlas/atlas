@@ -67,7 +67,8 @@ def advertise(store,db,board):
     info=room(db,board)
     if info and info['state']=='active' and info['role']!='viewer' and info['peer_role']!='viewer':
         peer=local(db,'inplace:'+board,{})
-        store.queue(db,board,dict(kind='models',name=profile(db)['name'],models=public_models(db,board),
+        models=public_models(db,board) if getattr(store,'assistants',True) else []
+        store.queue(db,board,dict(kind='models',name=profile(db)['name'],models=models,
                                   inplace=True,challenge=challenge(store,info),echo=peer.get('challenge','')))
 
 
@@ -129,7 +130,7 @@ def update_profile(db,args):
     save_local(db,'profile',config)
 
 
-def model_action(team,action,args):
+def model_action(team,action,args,stop=None):
     store=team.store
     source=args.get('config')
     require(isinstance(source,dict),'Нужно подключение.')
@@ -144,7 +145,7 @@ def model_action(team,action,args):
     same=prev and all(prev.get(k)==config.get(k) for k in ('kind','url','path'))
     if same and not secret and prev.get('encrypted'):
         secret=store.vault.open(prev['encrypted'])
-    if action=='model_check':return providers.check(config,secret)
+    if action=='model_check':return providers.check(config,secret,stop)
     require(config.get('model'),'Укажите модель.')
     if config['kind'] in ('openai','anthropic') and urlsplit(config['url']).hostname not in ('127.0.0.1','::1','localhost'):
         require(secret,'Введите ключ для этого адреса.')
@@ -152,7 +153,7 @@ def model_action(team,action,args):
         require(args.get('confirm') is True,'Подтвердите отправку тестового запроса.')
         # This local check never includes a board, chat history or the assistant's reply.
         config['timeout']=min(config['timeout'],45)
-        providers.ask(config,secret,'Reply with OK only.',threading.Event(),lambda _:None)
+        providers.ask(config,secret,'Reply with OK only.',stop or threading.Event(),lambda _:None)
         return {'ok':True}
     if secret:config['encrypted']=store.vault.seal(secret)
     with store.db() as db:
@@ -218,31 +219,32 @@ def remote_models(db,board):
 
 def settings(team,db,board,thread):
     info=team.room_info(db,board)
-    models=local(db,'models',{})
+    models=local(db,'models',{}) if team.enabled('assistants') else {}
     permissions={m:policy(db,board,m) for m in models}
     servers=[dict(url=r['url'],owner=bool(r['owner']),internet=r['url'].startswith('iroh://'),
                   direct=bool(r['pin']) and not r['url'].startswith('iroh://')) for r in
              db.execute('SELECT url,owner,pin FROM team_servers')]
     return dict(profile=profile(db),servers=servers,room=info,projects=team.projects(db),
                 internet=team.sync.internet.settings(),
-                direct={**local(db,'direct',{}),'running':team.sync.direct is not None,'addresses':['127.0.0.1'] if os.environ.get('ATLAS_TESTING')=='1' else direct.addresses()},
+                direct={**local(db,'direct',{}),'running':team.sync.direct is not None,'addresses':
+                        [] if not team.enabled('team') else ['127.0.0.1'] if os.environ.get('ATLAS_TESTING')=='1' else direct.addresses()},
                 models=[{**{k:v for k,v in m.items() if k!='encrypted'},'has_secret':bool(m.get('encrypted'))}
                         for m in models.values()],permissions=permissions,
                 permissionVersions={m:permission_version(board,info,c,permissions[m]) for m,c in models.items()},
                 repo=local(db,'repo:'+board,{'root':'','paths':[],'mcp':False,'cli':False}),
                 rules=local(db,'rules:'+board,SETTINGS),
                 auto=local(db,'auto:'+board+':'+thread,dict(enabled=False,mode='single',models=[],delay=10,limit=3)),
-                remoteModels=remote_models(db,board))
+                remoteModels=remote_models(db,board) if team.enabled('team') and team.store.assistants else [])
 
 
-def handle(team,action,args):
+def handle(team,action,args,stop=None):
     store=team.store
     if action=='claude_login':
         cfg=args.get('config')
         require(isinstance(cfg,dict) and cfg.get('kind')=='claude','Неизвестный тип подключения.')
-        return {'loggedIn':providers.claude_login({'kind':'claude','path':cfg.get('path','')})}
+        return {'loggedIn':providers.claude_login({'kind':'claude','path':cfg.get('path','')},stop)}
     if action in ('model_save','model_check','model_probe'):
-        return model_action(team,action,args)
+        return model_action(team,action,args,stop)
     with store.db(action!='settings') as db:
         if action=='settings':return settings(team,db,args.get('board',''),args.get('thread') or '')
         if action=='profile':update_profile(db,args)

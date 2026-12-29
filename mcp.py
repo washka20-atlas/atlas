@@ -29,53 +29,31 @@ TOOLS=library_mcp.specs(spec)+[
     spec('show_screen','Ask the connected board to focus or play a screen, or fit all screens.',{'id':TEXT,'mode':{'type':'string','enum':['focus','play','fit']}},['mode']),
     spec('export_html','Write a portable HTML next to the board in exports/.',{'name':TEXT},['name'])
 ]
+for definition in TOOLS:
+    if definition['name'] in library_mcp.WRITES:
+        definition['inputSchema']['properties']['operation_id'] = {
+            'type':'string', 'pattern':r'^[A-Za-z0-9._-]{1,128}$',
+            'description':'Use a unique ID per write. Reuse it only to retry the same request.'}
+
 def sha(text):return hashlib.sha256(text.encode()).hexdigest()
-def tool(name,args):
+def validate(name,args):
     spec_=next((t for t in TOOLS if t['name']==name),None)
     if not spec_:raise ValueError('Unknown tool')
     schema=spec_['inputSchema']
     if not isinstance(args,dict) or not set(schema['required'])<=set(args) or set(args)-set(schema['properties']) or any(k!="screens" and not isinstance(v,str) for k,v in args.items()):raise ValueError('Invalid tool arguments')
     if str(args.get("board_id","")).startswith("shared-"):raise ValueError("Используйте доступ на срок задания.")
-    if name.startswith('library_'):return library_mcp.call(ROOT,name,args)
-    actions={'read_board_screen':'read','create_screen_variant':'create','edit_screen_variant':'edit'}
-    if name in ('get_review_context','mark_comment_ready') or name in actions:
-        import os, sqlite3
-        from macOS import reviews
-        state=Path(os.environ.get('ATLAS_STATE_DIR',Path.home()/'Library/Application Support/AtlasCanvas'))
-        database=state/'library.sqlite3'
-        if name!='get_review_context' and not database.is_file():raise ValueError('Нет выбранного холста.')
-        if not database.is_file():return {'selected':None,'board_id':args.get('board_id'),'comments':[]}
-        db=sqlite3.connect(database.resolve().as_uri()+('?mode=rw' if name!='get_review_context' else '?mode=ro'),uri=True)
-        try:
-            if name!='get_review_context':
-                with db:
-                    db.execute('BEGIN IMMEDIATE')
-                    bound=db.execute('SELECT board,body FROM review_selection WHERE slot=1').fetchone()
-                    if not bound or bound[0]!=args['board_id']:raise ValueError('Выбран другой холст.')
-                    if name in actions:
-                        from macOS import variants
-                        path=json.loads(bound[1])['path']
-                        if name!='read_board_screen':
-                            from macOS import backups
-                            backups.before_ai(db,ROOT.parent,args['board_id'])
-                        if name=='edit_screen_variant':
-                            from macOS import projects
-                            old=projects.current(db,ROOT.parent,args['board_id'],path)
-                            projects.save_version(db,args['board_id'],'Перед правкой · '+args['screen_id'],'backup',old,author='MCP')
-                        return variants.run(db,ROOT.parent,args['board_id'],path,{**args,'action':actions[name]})
-                    from macOS import projects
-                    return projects.submit(db,ROOT.parent,json.loads(bound[1])['path'],args)
-            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='review_selection'").fetchone():
-                return {'selected':None,'board_id':args.get('board_id'),'comments':[]}
-            db.execute('BEGIN')
-            result=reviews.context(db)
-            if args.get('board_id') and args['board_id']!=result['board_id']:raise ValueError('Этот холст не подключён к MCP.')
-            if result.get('selected') and result['comments']:
-                from macOS import projects
-                projects.annotate(db,ROOT.parent,result,result['selected']['path'])
-            return result
-        except sqlite3.Error as err:raise ValueError('Не удалось прочитать комментарии Атласа.') from err
-        finally:db.close()
+
+
+def tool(name,args):
+    validate(name,args)
+    if name.startswith('library_') or name in library_mcp.LINKED:
+        return library_mcp.call(ROOT,name,args)
+    database=library_mcp.library_path()
+    library_mcp.check_tools(database,name)
+    if name in ('put_screen','show_screen','export_html'):
+        from macOS import migration
+        if ROOT in (database.parent/'Local/workspace',migration.legacy_workspace(database)):
+            migration.protect(database)
     if name=='get_browser_url':
         from desktop_link import browser_url
         return browser_url()

@@ -39,6 +39,8 @@ In 0.4.5, enable the trial internet mode and open **Settings → Over the intern
 
 Select a region to override that choice on this Mac until you select **Automatic** again. The requested relay and the one confirmed by the helper may differ during a switch. Another member can have a different home relay, and a direct connection can bypass both. The loss measurement describes probe packets from this Mac, not the contents of the transfer.
 
+In 0.4.7 a guest whose project status check times out requests a fresh connection on the next retry, subject to the reconnect cooldown. In **Automatic** mode the new connection can use the full iroh relay list even when the previous region still passes its local probe. If you selected a region manually, Atlas keeps that choice. Switch back to **Automatic** to allow other routes. A timeout during the status check appears as `sync.status` in Diagnostics. It does not identify a missing change.
+
 Update both Macs and any self-hosted relay to resume within a large journal entry. The connection window shows the entry number and saved data. When transfer resumes, the client validates the remaining bytes with the saved encrypted prefix before committing an entry. Up to eight partial entries are kept for 24 hours. An older relay starts that entry over. Repeated validation or installation errors pause after three attempts. Open **Diagnostics** and retry after correcting the cause.
 
 A certificate mismatch or revoked access cannot be resolved by reconnecting. Verify the destination with the owner before continuing. Update both Macs if you take turns hosting projects.

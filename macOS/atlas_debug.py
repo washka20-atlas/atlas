@@ -145,6 +145,7 @@ def event(area,action,state,fields,exc=None):
 class DebugLog:
     def __init__(self,folder):
         self.path=Path(folder)/'diagnostics.sqlite3'
+        self.available=True
 
     def _connect(self,create=False):
         if create:
@@ -162,7 +163,7 @@ class DebugLog:
 
     def record(self,area,action,state='failed',exc=None,**fields):
         try:
-            if not self.path.is_file():return
+            if not self.available or not self.path.is_file():return
             with closing(self._connect()) as db,db:
                 db.execute('BEGIN IMMEDIATE')
                 if db.execute('PRAGMA user_version').fetchone()[0]!=1:return

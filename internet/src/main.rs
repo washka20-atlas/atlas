@@ -25,6 +25,8 @@ use tokio::{
 };
 use zeroize::Zeroizing;
 
+mod blobs;
+mod network;
 mod relay;
 
 const ALPN: &[u8] = b"atlas/sync-tls/1";
@@ -43,6 +45,8 @@ enum Config {
         #[serde(default)]
         relay: relay::Choice,
         #[serde(default)]
+        portmap: bool,
+        #[serde(default)]
         test: bool,
     },
     Guest {
@@ -50,6 +54,8 @@ enum Config {
         peer: EndpointId,
         #[serde(default)]
         relay: relay::Choice,
+        #[serde(default)]
+        portmap: bool,
         #[serde(default)]
         test: bool,
         test_port: Option<NonZeroU16>,
@@ -68,14 +74,15 @@ fn hex_key<'de, D: Deserializer<'de>, K: FromStr>(input: D) -> Result<K, D::Erro
     value.parse().map_err(|_| D::Error::custom("invalid key"))
 }
 
-fn config() -> Option<Config> {
+fn config<T: serde::de::DeserializeOwned>(max: usize) -> Option<T> {
     let mut line = Zeroizing::new(Vec::new());
     io::stdin()
         .lock()
-        .take(1025)
+        .take(max as u64 + 1)
         .read_until(b'\n', &mut line)
         .ok()?;
-    if line.len() > 1024 || line.last() != Some(&b'\n') {
+    if line.len() > max || line.last() != Some(&b'\n') || !line.trim_ascii_start().starts_with(b"{")
+    {
         return None;
     }
     serde_json::from_slice(&line).ok()
@@ -87,15 +94,17 @@ enum Route {
 }
 
 async fn start(config: Config) -> Option<(Endpoint, Route, serde_json::Value, RelayMap)> {
-    let (test, relay, key, route) = match config {
+    let (test, relay, portmap, key, route) = match config {
         Config::Host {
             secret,
             port,
             test,
             relay,
+            portmap,
         } => (
             test,
             relay,
+            portmap,
             Some(secret),
             Route::Host((LOCAL, port.get()).into()),
         ),
@@ -104,6 +113,7 @@ async fn start(config: Config) -> Option<(Endpoint, Route, serde_json::Value, Re
             test,
             test_port,
             relay,
+            portmap,
         } => {
             if test != test_port.is_some() {
                 return None;
@@ -113,7 +123,7 @@ async fn start(config: Config) -> Option<(Endpoint, Route, serde_json::Value, Re
                 addr = addr.with_ip_addr((LOCAL, port.get()).into());
             }
             let listener = TcpListener::bind((LOCAL, 0)).await.ok()?;
-            (test, relay, None, Route::Guest(listener, addr))
+            (test, relay, portmap, None, Route::Guest(listener, addr))
         }
     };
     let relays = if test { RelayMap::empty() } else { relay.map() };
@@ -134,7 +144,7 @@ async fn start(config: Config) -> Option<(Endpoint, Route, serde_json::Value, Re
         transport = transport.max_concurrent_bidi_streams(0u32.into());
     }
     let endpoint = builder
-        .portmapper_config(PortmapperConfig::Disabled)
+        .portmapper_config(portmapper(test, portmap))
         .transport_config(transport.build())
         .bind()
         .await
@@ -161,6 +171,14 @@ async fn start(config: Config) -> Option<(Endpoint, Route, serde_json::Value, Re
 }
 
 type Streams = (SendStream, RecvStream);
+
+fn portmapper(test: bool, enabled: bool) -> PortmapperConfig {
+    if enabled && !test {
+        PortmapperConfig::default()
+    } else {
+        PortmapperConfig::Disabled
+    }
+}
 
 async fn forward(mut tcp: TcpStream, (send, receive): Streams) {
     // Preserve TCP half-closes and let the existing TLS service authenticate the bytes.
@@ -218,6 +236,7 @@ struct Remote {
     peer: EndpointAddr,
     endpoint: Endpoint,
     session: Mutex<Option<Connection>>,
+    updates: watch::Sender<Option<Connection>>,
 }
 
 impl Remote {
@@ -232,20 +251,26 @@ impl Remote {
         // Only retry before handing the stream to the TLS client. Never replay a request.
         let conn = self.endpoint.connect(self.peer.clone(), ALPN).await.ok()?;
         let streams = conn.open_bi().await.ok()?;
+        let _ = self.updates.send(Some(conn.clone()));
         *session = Some(conn);
         Some(streams)
     }
 }
 
 async fn guest(endpoint: &Endpoint, socket: TcpListener, peer: EndpointAddr) {
+    let (updates, sessions) = watch::channel(None);
     let remote = Arc::new(Remote {
         endpoint: endpoint.clone(),
         peer,
         session: Mutex::new(None),
+        updates,
     });
+    let monitor = network::monitor(sessions);
+    tokio::pin!(monitor);
     let mut requests = JoinSet::new();
     loop {
         tokio::select! {
+            _ = &mut monitor => break,
             Some(_) = requests.join_next() => {},
             client = socket.accept(), if requests.len() < MAX_STREAMS => {
                 let Ok((tcp, _)) = client else { break };
@@ -261,7 +286,9 @@ async fn guest(endpoint: &Endpoint, socket: TcpListener, peer: EndpointAddr) {
 }
 
 async fn run() -> bool {
-    let Some(config) = config() else { return false };
+    let Some(config) = config(1024) else {
+        return false;
+    };
     let (close, mut closing) = oneshot::channel();
     let (commands, updates) = watch::channel(RelayMap::empty());
     std::thread::spawn(move || {
@@ -295,7 +322,14 @@ async fn run() -> bool {
 
 #[tokio::main(worker_threads = 2)]
 async fn main() -> ExitCode {
-    if run().await {
+    let mut args = std::env::args_os().skip(1);
+    let success = match (args.next(), args.next()) {
+        (None, _) => run().await,
+        (Some(name), None) if name == "net-check" => network::check().await.is_ok(),
+        (Some(name), None) => blobs::run(name.to_str().unwrap_or_default()).await.is_ok(),
+        _ => false,
+    };
+    if success {
         ExitCode::SUCCESS
     } else {
         eprintln!("Atlas Internet unavailable");
@@ -307,6 +341,25 @@ async fn main() -> ExitCode {
 mod tests {
     use super::*;
 
+    #[test]
+    fn portmapping_requires_explicit_opt_in_outside_test_mode() {
+        for (test, requested) in [(true, true), (false, false), (true, false)] {
+            assert!(matches!(
+                portmapper(test, requested),
+                PortmapperConfig::Disabled
+            ));
+        }
+        assert!(matches!(
+            portmapper(false, true),
+            PortmapperConfig::Enabled { .. }
+        ));
+        let host: Config = serde_json::from_str(
+            &json!({"mode":"host","secret":"ab".repeat(32),"port":1234}).to_string(),
+        )
+        .unwrap();
+        assert!(matches!(host, Config::Host { portmap: false, .. }));
+    }
+
     #[tokio::test]
     async fn fresh_stream_after_quic_disconnect() {
         let host = Config::Host {
@@ -314,6 +367,7 @@ mod tests {
             port: NonZeroU16::MIN,
             relay: relay::Choice::default(),
             test: true,
+            portmap: false,
         };
         let (server, _, info, relays) = start(host).await.unwrap();
         assert!(relays.is_empty());
@@ -321,6 +375,7 @@ mod tests {
             peer: server.id(),
             relay: relay::Choice::default(),
             test: true,
+            portmap: false,
             test_port: NonZeroU16::new(info["port"].as_u64().unwrap() as u16),
         };
         let (endpoint, Route::Guest(_, peer), _, relays) = start(guest).await.unwrap() else {
@@ -331,6 +386,7 @@ mod tests {
             peer,
             endpoint,
             session: Mutex::new(None),
+            updates: watch::channel(None).0,
         };
         for _ in 0..2 {
             timeout(SETUP, async {

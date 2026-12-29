@@ -1,0 +1,1 @@
+{"manifest":{"id":"atlas.notifications","name":"Уведомления","version":"0.1.0","api":1,"dataVersion":1,"panel":"service","permissions":["notifications.use"],"dependencies":[],"commands":[]},"js":"","css":""}

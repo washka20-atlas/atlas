@@ -211,6 +211,7 @@ async function checkRoles(browser,owner,peer,item,editor,server,errors){
     await field('Имя в обсуждениях').fill('Локальный редактор <img>');
     await field('Адрес локального сервиса').fill('http://127.0.0.1:'+local.address().port);
     const modelPicker=modal.getByRole('combobox',{name:'Модель',exact:true});
+    await button('Обновить список').click();
     await modelPicker.selectOption('example-local');
     assert.equal(await modelPicker.inputValue(),'example-local');
     assert.deepEqual(calls,['/api/tags']);
@@ -319,6 +320,7 @@ async function checkRoles(browser,owner,peer,item,editor,server,errors){
     await field('Имя в обсуждениях').fill('Локальный API');
     await field('Адрес сервиса').fill('http://127.0.0.1:'+local.address().port+'/v1');
     await keyField.fill(exampleKey);
+    await button('Обновить список').click();
     await modelPicker.selectOption('example-api');
     assert.equal(await modelPicker.inputValue(),'example-api');
     await shot('models');

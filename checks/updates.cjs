@@ -31,7 +31,7 @@ function nativeMock(latest){
         emit({betaEnabled:action==='betaOn',checking:state.automatic,error:'',betaError:false,
           ...(action==='betaOff'&&state.beta?{beta:false,available:false,latest:'',notes:undefined}:{})});
         break;
-      case 'release':break;
+      case 'plugins':case 'release':break;
       case 'seen':emit({previousVersion:''});break;
       default:throw Error('Unexpected native action');
     }
@@ -113,6 +113,9 @@ async function run(){
     await shot('hub');
     await badge.click();
     await modal.getByText('Доступно обновление',{exact:true}).waitFor();
+    await button(modal,'Плагины…').click();
+    assert.equal(await count('plugins'),1);
+    assert.equal(await count('install'),0);
     assert.equal(await modal.locator('.au-versions').textContent(),'0.4.3 → '+release.version);
     await shot('release');
     await emit({notes:'<img src=x onerror=alert(1)>\n\n'+('Очень длинное изменение. '.repeat(140))});
@@ -183,6 +186,7 @@ async function run(){
     assert.equal(await badge.getAttribute('aria-label'),'Update '+release.version);
     await badge.click();
     await modal.locator('.au-notes').filter({hasText:'The canvas remembers'}).waitFor();
+    assert.equal(await modal.locator('.au-plugins').innerText(),'Plugins…');
     await shot('release-en');
     await page.keyboard.press('Escape');await modal.waitFor({state:'detached'});
     await page.evaluate(()=>window.atlasLanguage.set('ru'));

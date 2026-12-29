@@ -1,12 +1,18 @@
 {
-  "version": "0.4.6",
-  "build": 12,
+  "version": "0.5.0",
+  "build": 20,
   "en": [
-    "Switching between screens on large boards no longer keeps extra copies of project files alive while Atlas checks screen revisions.",
-    "Opening settings and switching views reuses project titles for unchanged boards. The selected screens get priority when Atlas checks votes."
+    "Switch plugins on or off without restarting Atlas. Open boards, live HTML forms, drafts, and the library keep their place.",
+    "Data Sync shows whether your latest changes are saved locally, accepted by the service or applied on the other Mac. Compatible peers also report download progress and pauses.",
+    "Manage the library, canvas, standalone HTML and optional services in Plugins. Turning a service off keeps its data.",
+    "Export one screen, a selection, a page or the entire board to HTML.",
+    "Atlas saves a local recovery snapshot before upgrading an existing library."
   ],
   "ru": [
-    "При переключении экранов на больших досках Атлас освобождает копии файлов сразу после проверки версий.",
-    "Настройки и разделы проекта открываются без повторного разбора неизменённых досок. При проверке голосов Атлас сначала обрабатывает выбранные экраны."
+    "Переключайте плагины без перезапуска Атласа. Открытые доски, ввод в HTML, черновики и поиск в библиотеке сохраняются.",
+    "В окне «Обмен данными» видно, где находятся последние правки. Второй Mac может подтвердить применение изменений, показать ход загрузки или сообщить о паузе.",
+    "В разделе «Плагины» можно выбрать библиотеку, холст, просмотр HTML и дополнительные службы. При отключении данные сохраняются.",
+    "В HTML можно выгрузить экран, выделение, страницу или всю доску.",
+    "Перед переходом на новую версию Атлас сохраняет локальную копию существующей библиотеки для восстановления."
   ]
 }

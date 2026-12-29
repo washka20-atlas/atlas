@@ -77,6 +77,7 @@ body {
 .au-view .au-last{font-size:12px;color:var(--muted);flex:1;min-width:min(100%,155px)}
 .au-view .au-live>span+time{display:block}
 .au-view .au-live:empty,.au-view .au-last:has(.au-live:empty){display:none}
+.au-view .au-plugins{color:var(--accent);padding:7px 4px}
 .au-view .au-check{padding:7px 10px;border:1px solid var(--line);border-radius:8px;margin-left:auto}
 .au-dialog .au-check:disabled,.au-dialog .au-install:disabled{opacity:.6;cursor:default}
 .au-dialog .au-release,.atlas-preferences .au-view .au-release {

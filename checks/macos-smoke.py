@@ -39,18 +39,75 @@ let probeApp = NSApplication.shared
 probeApp.setActivationPolicy(.accessory)
 probeApp.finishLaunching()
 let probeOwner = AtlasApp()
-let probeWindow = AtlasWindow(owner: probeOwner)
-MainActor.assumeIsolated { verifyIcons(probeWindow, start: probeWindow.start) }
+extension AtlasApp {
+    @MainActor func verifyCanvasWindows(_ server:URL) {
+        origin=server
+        libraryStarted=true
+        let manager=managerForProfile()!
+        if Bundle.main.url(forResource:"atlas.canvas",withExtension:"atlasplugin") != nil {
+            openWindow(URL(string:"/index.html?library&item=test-task",relativeTo:server)?.absoluteURL)
+            openWindow(server.appendingPathComponent("examples/live.html"))
+            verifyCanvas(windows,manager)
+        }
+        if Bundle.main.url(forResource:"atlas.library",withExtension:"atlasplugin") != nil {
+            openWindow(URL(string:"/index.html?library#section=home",relativeTo:server)?.absoluteURL)
+            verifyLibrary(windows.last!,manager)
+        }
+        for controller in windows {controller.close()}
+    }
+    func verifyRestart() {
+        func until(_ ready: () -> Bool) {
+            let deadline = ProcessInfo.processInfo.systemUptime + 15
+            while !ready() {
+                precondition(ProcessInfo.processInfo.systemUptime < deadline, "Restart timeout")
+                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.02))
+            }
+        }
+        setLibrary(true)
+        until { self.origin != nil }
+        let first = service!
+        setLibrary(false)
+        setLibrary(true)
+        precondition(service === first && lifetime == nil)
+        until { self.origin != nil }
+        precondition(!first.isRunning && service !== first && service?.isRunning == true)
+        openWindow(URL(string:"/index.html?workspace=1",relativeTo:origin!)?.absoluteURL)
+        let pair = windows
+        precondition(pair.count == 2)
+        if Bundle.main.url(forResource:"atlas.canvas",withExtension:"atlasplugin") != nil &&
+           Bundle.main.url(forResource:"atlas.library",withExtension:"atlasplugin") != nil {
+            until { pair[0].isLibrary && pair[1].hasCanvas }
+            let previous = service!, address=origin!
+            MainActor.assumeIsolated {
+                verifyServiceWindows(pair, managerForProfile()!) {
+                    self.service === previous && previous.isRunning && self.windows.count==2 &&
+                      self.windows[0]===pair[0] && self.windows[1]===pair[1] && self.origin==address
+                }
+            }
+        }
+        setLibrary(false)
+        until { self.service == nil }
+        print("PASS rapid restart waits for prior host exit")
+    }
+}
+if CommandLine.arguments[1] == "--restart" {
+    probeOwner.verifyRestart()
+} else {
+    if Bundle.main.url(forResource:"atlas.library",withExtension:"atlasplugin") != nil {
+        let probeWindow = AtlasWindow(owner: probeOwner)
+        MainActor.assumeIsolated { verifyIcons(probeWindow, start: probeWindow.start) }
+    }
+    MainActor.assumeIsolated {probeOwner.verifyCanvasWindows(URL(string:CommandLine.arguments[1])!)}
+}
 """)
     bundle = scratch / f"AtlasSmoke-{uuid.uuid4().hex}.app"
     binary = bundle / "Contents/MacOS/AtlasSmoke"
     binary.parent.mkdir(parents=True)
-    ui = bundle / "Contents/Resources/ROOT/ui"
-    ui.mkdir(parents=True)
-    for name in ICONS:
-        shutil.copyfile(assets / "ui" / name, ui / name)
+    for folder in ('Resources','Frameworks'):
+        shutil.copytree(assets.parents[1]/folder, bundle/'Contents'/folder, symlinks=True)
+    for service in ('atlas-core','atlas-host'):
+        shutil.copy2(assets.parents[1]/'MacOS'/service, binary.parent/service)
     installed = plistlib.loads((assets.parents[1] / "Info.plist").read_bytes())
-    shutil.copyfile(assets.parent / "ReleaseNotes.json", ui.parents[1] / "ReleaseNotes.json")
     frameworks = assets.parents[1] / "Frameworks"
     info = {"CFBundleIdentifier": "local.atlas.smoke." + uuid.uuid4().hex,
             "CFBundleShortVersionString": installed["CFBundleShortVersionString"],
@@ -62,7 +119,10 @@ MainActor.assumeIsolated { verifyIcons(probeWindow, start: probeWindow.start) }
                     "-target", platform.machine() + "-apple-macos14.0",
                     "-module-cache-path", os.environ.get("CLANG_MODULE_CACHE_PATH", scratch / "modules"),
                     "-F", frameworks, "-framework", "Sparkle", "-Xlinker", "-rpath", "-Xlinker", frameworks,
-                    main, ROOT / "macOS/Updates.swift", Path(__file__).with_suffix(".swift"), "-o", binary],
+                    main, ROOT / "macOS/Updates.swift", ROOT / "macOS/Recovery.swift",
+                    ROOT / "macOS/Plugins.swift", ROOT / "macOS/PluginManager.swift",
+                    ROOT / "macOS/Artifacts.swift", ROOT / "macOS/PluginUpdates.swift",
+                    Path(__file__).with_suffix(".swift"), "-o", binary],
                    check=True, timeout=150)
     subprocess.run(["codesign", "--sign", "-", "--timestamp=none", bundle], check=True, timeout=30)
     return binary
@@ -71,7 +131,8 @@ MainActor.assumeIsolated { verifyIcons(probeWindow, start: probeWindow.start) }
 @contextmanager
 def host(contents, scratch, env, legacy=None):
     state = Path(env['ATLAS_STATE_DIR'])
-    launch = [sys.executable, "-B", legacy / "macOS/host.py"] if legacy else [contents / "MacOS/atlas-host"]
+    launch = [sys.executable, "-B", legacy / "macOS/host.py"] if legacy else [
+        contents / "MacOS/atlas-core", state / "library.sqlite3", "legacy-host"]
     args = [*launch, "--root", legacy or contents / "Resources/ROOT","--state", state, "--port", "0"]
     with subprocess.Popen(args, cwd=scratch, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         try:
@@ -188,6 +249,18 @@ def upgrade_collaboration(contents, scratch, env, version, commit):
         require(len(json.loads(request(new,'/api/project',dict(project,action='list'))))==3,'Version round-trip failed')
         copied=json.loads(request(new,'/api/team',dict(action='thread',board=clone['id'],id=root)))
         require(copied['replies'][0]['text']=='Include tax','Restored thread lost on restart')
+    if version=='0.4.9':
+        restored=scratch/'restored-0.4.9'
+        tool=[contents/'MacOS/atlas-host','recover-profile',env['ATLAS_STATE_DIR'],restored]
+        subprocess.run(tool,env=env,check=True,timeout=15)
+        with host(contents,scratch,dict(env,ATLAS_STATE_DIR=str(restored)),previous) as old:
+            versions=json.loads(request(old,'/api/project',dict(project,action='list')))
+            require(len(versions)==1 and versions[0]['id']==saved['id'] and versions[0]['author']==author,
+                    'Recovery did not return the paired pre-upgrade library')
+            original=json.loads(request(old,'/api/team',dict(action='thread',board=board,id=root)))
+            require(original['replies'][0]['text']=='Include tax','Recovery lost the reply')
+        require(subprocess.run(tool,env=env,capture_output=True,timeout=15).returncode!=0,'Replaced an existing library')
+        print('PASS 0.4.9 opens a separate recovery copy without replacing newer data')
     print(f'PASS {version} → packaged host → {version} → packaged host, with versions, pin, reply and restored backup')
 
 
@@ -224,14 +297,31 @@ def smoke(app, dock, check_upgrade):
             upgrade_collaboration(contents, isolated, env, '0.4.2', 'eb5be5d210b79865f04f7bdd6ef3237468ad3eca')
             upgrade_collaboration(contents, isolated, env, '0.4.3', '8842a93dbd333cd6ccf49867ca662aaefcf49dac')
             upgrade_collaboration(contents, isolated, env, '0.4.4', '64521b83251ce4932636f1ff301d894d0decfaa8')
+            upgrade_collaboration(contents, isolated, env, '0.4.5', '2c708dec9a4094189fd7fc8707f4744ed34a3da2')
+            upgrade_collaboration(contents, isolated, env, '0.4.6', 'cf04189b9eb1df3f9f09b133c9c50c6a7657488d')
+            upgrade_collaboration(contents, isolated, env, '0.4.7', 'c9bf05e8b2c2da7cbf9f64288356718013375597')
+            upgrade_collaboration(contents, isolated, env, '0.4.8', '38d1237d5d8d5e68358a2ca4c75432ba0cad9843')
+            upgrade_collaboration(contents, isolated, env, '0.4.9', '1842f7c141ec269763614b80ec81be3fce8ceb05')
         probe = build_probe(scratch, assets) if dock else None
         with host(contents, scratch, env) as origin:
             library = request(origin, "/index.html?library")
             viewer = request(origin, "/index.html?item=test-task")
-            require(b"atlasAppearance" in library, "Missing theme control")
-            for page, files in ((library, ("setup.js","setup-lesson.js","setup-art.js","setup.css","library-feed.js","navigation.js","model-picker.js")),
+            has_library=(contents/'Resources/atlas.library.atlasplugin').is_file()
+            require((b'id="runtime"' in library)==has_library, 'Unexpected Library status')
+            require(b'/ui/library-host.js' in library, 'Missing Library bridge')
+            if has_library:
+                require(b"atlasAppearance" in library, "Missing theme control")
+            else:
+                require(b'id="file"' in library and b'id="open"' in library, 'Missing Library recovery actions')
+            has_canvas=(contents/'Resources/atlas.canvas.atlasplugin').is_file()
+            require((b'/ui/canvas-host.js' in viewer)==has_canvas, 'Unexpected Canvas status')
+            if not has_canvas:
+                require(b'Canvas' in viewer and b'id="runtime"' not in viewer, 'Canvas must stay unavailable')
+            for page, files in ((library, ("setup.js","setup-lesson.js","setup-art.js","setup.css","library-feed.js","library-host.js","navigation.js","model-picker.js")),
                                 (viewer, ("workspace.js","workspace.css","tasks.js","tasks.css","chat.js","navigation.js","model-picker.js",
                                           "activity.js","live.js","live.css","mentions.js","preferences.js","preferences.css"))):
+                if page is viewer and not has_canvas:continue
+                if page is library and not has_library:continue
                 for name in files:
                     route = "/ui/" + name
                     require(route.encode() in page and request(origin,route) == (ROOT/"ui"/name).read_bytes(),
@@ -269,6 +359,17 @@ def smoke(app, dock, check_upgrade):
                     "Expected the project index without documents")
             cover = json.loads(request(origin, "/api/items?view=preview&id="+board+"&screen=a"))
             require(cover["files"] == package["files"], "Missing packaged project preview")
+            core = [contents / "MacOS/atlas-core", state / "library.sqlite3"]
+            document = json.loads(subprocess.check_output([*core, "list"], env=env, timeout=12))
+            require(document["id"] == board and document["screens"] == [{"index":0,"id":"a","title":"Review"}],
+                    "Unexpected personal screen index")
+            screen = [*core, "screen", board, str(document["revision"])]
+            require(subprocess.check_output([*screen, "a"], env=env, timeout=12) == b"<p>Preview</p>",
+                    "Native recovery returned the wrong resource")
+            denied = subprocess.run([*screen, "a.html"], env=env, capture_output=True, timeout=12)
+            require(denied.returncode != 0 and not denied.stdout, "File path bypassed screen lookup")
+            stale = subprocess.run([*core, "screen", board, "0", "a"], env=env, capture_output=True, timeout=12)
+            require(stale.returncode != 0 and not stale.stdout, "Stale revision returned HTML")
             post("repo_save",board=board,root="",paths=[],cli=True,mcp=True)
             task = post("tool_issue",board=board,anchor={"id":"a"},channel="cli",text="Inspect preview")
             tool = task["launcher"]
@@ -293,11 +394,30 @@ def smoke(app, dock, check_upgrade):
             require(not post("settings")["internet"]["running"], "Networking helper did not stop")
             if probe:
                 try:
-                    subprocess.run([probe, origin], env=env, cwd=scratch, check=True, timeout=60)
+                    subprocess.run([probe, origin], env=env, cwd=scratch, check=True, timeout=90)
+                    restart = subprocess.check_output([probe, '--restart'],
+                        env=dict(env,ATLAS_STATE_DIR=str(scratch/'restart')),cwd=scratch,timeout=100)
+                    require(b"PASS rapid restart" in restart, "Rapid restart failed")
+                    print(restart.decode().strip())
                 finally:
                     registry = Path('/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister')
                     if registry.is_file():
                         subprocess.run([registry,'-u',probe.parents[2]],timeout=10,check=False)
+        require(subprocess.check_output([*screen, "a"], env=env, timeout=12) == b"<p>Preview</p>",
+                "Rust recovery failed after the last WAL writer closed")
+        def write(name, args, op):
+            payload = dict(name=name, args=args, operation_id=op, workspace=str(scratch / 'workspace'))
+            return subprocess.run([*core, "legacy-write"], input=json.dumps(payload).encode(),
+                                  env=env, capture_output=True, timeout=15)
+        change = dict(board_id=board, revision=str(document["revision"])+".0", title="Renamed")
+        first = write("library_rename", change, "rename-1")
+        require(first.returncode == 0 and "result" in json.loads(first.stdout), "Headless rename failed")
+        second = write("library_rename", change, "rename-1")
+        require(second.returncode == 0 and json.loads(first.stdout)==json.loads(second.stdout), "Retry was not idempotent")
+        denied = write("library_rename", dict(change,board_id="shared-"+'1'*32), "rename-2")
+        require(denied.returncode != 0 and not denied.stdout, "Shared write through personal adapter")
+        print("PASS trusted writer, idempotent retry and denial without a running window")
+        print("PASS read-only core, revision check, denied file path and offline screen recovery")
         for filename in ("library.sqlite3", "library-data.js", "Local/workspace/screens.json"):
             require((state / filename).is_file(), "Missing isolated file: " + filename)
         for directory in ("ArtifactCanvas", "Library/Application Support/AtlasCanvas"):

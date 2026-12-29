@@ -9,7 +9,7 @@ import sqlite3
 import sys
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from urllib.parse import quote
 
@@ -18,6 +18,7 @@ from nacl.secret import SecretBox
 
 from atlas_debug import DebugLog
 import projects
+import pull_cache
 import reviews
 import transport
 import variants
@@ -64,7 +65,13 @@ def now():
 
 
 def initialize(db):
+    # executescript commits any pending transaction. Acquire the writer inside the script.
+    if db.in_transaction:
+        raise RuntimeError('Подготовка библиотеки требует отдельного соединения.')
+    db.execute('PRAGMA journal_mode=WAL')
     db.executescript("""
+    BEGIN IMMEDIATE;
+    CREATE TABLE IF NOT EXISTS records(space TEXT,k TEXT,rev INTEGER,body BLOB,PRIMARY KEY(space,k));
     CREATE TABLE IF NOT EXISTS team_local(k TEXT PRIMARY KEY, body BLOB NOT NULL);
     CREATE TABLE IF NOT EXISTS team_servers(
         url TEXT PRIMARY KEY,pin TEXT NOT NULL,token BLOB NOT NULL,owner INTEGER NOT NULL);
@@ -98,7 +105,21 @@ def initialize(db):
     CREATE TABLE IF NOT EXISTS team_reads(board TEXT PRIMARY KEY, seq INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS team_snapshots(
         board TEXT NOT NULL, version TEXT NOT NULL, body BLOB NOT NULL, PRIMARY KEY(board,version));
+    CREATE TABLE IF NOT EXISTS team_jobs(
+        board TEXT,id TEXT,request TEXT,actor TEXT,executor TEXT,model TEXT,label TEXT,
+        task TEXT,phase TEXT,screen TEXT,title TEXT,state TEXT,step TEXT,updated INTEGER,
+        output TEXT DEFAULT '',grant TEXT DEFAULT '',expires INTEGER, PRIMARY KEY(board,id));
+    CREATE INDEX IF NOT EXISTS job_request ON team_jobs(board,request);
+    CREATE INDEX IF NOT EXISTS job_consensus ON team_feed(board,
+        json_extract(CAST(body AS TEXT),'$.request')) WHERE kind='consensus';
+    CREATE TABLE IF NOT EXISTS team_usage(model TEXT,day TEXT,runs INTEGER,chars INTEGER,
+        PRIMARY KEY(model,day));
+    CREATE TABLE IF NOT EXISTS team_auto(board TEXT,thread TEXT,due INTEGER,item TEXT,PRIMARY KEY(board,thread));
+    CREATE TABLE IF NOT EXISTS team_keys(hash TEXT PRIMARY KEY,board TEXT,job TEXT,expires INTEGER,access TEXT);
     """)
+    reviews.initialize(db)
+    projects.initialize(db)
+    pull_cache.initialize(db)
 
 
 def room(db, board):
@@ -233,7 +254,11 @@ def install_snapshot(db, board, snap):
 
 
 def save_package(db, board, pkg):
-    require(pkg.get('key')==board and len(packed(pkg))<=MAX_EVENT,'Недопустимый размер или ключ проекта.')
+    require(pkg.get('key')==board,'Недопустимый ключ проекта.')
+    size=len(packed(pkg))
+    require(size<=transport.MAX_SNAPSHOT,'Копия проекта превышает 128 МиБ. Выберите меньше версий.')
+    require(size<=MAX_EVENT or local(db,'blobs:'+board) is True,
+            'Для этого проекта нужна ускоренная передача в Атласе 0.4.8.')
     projects.checked_snapshot(dict(package=pkg,title=pkg['name'],layout={},notes={},comments=[]))
     variants.write(db,'items',board,dict(id=board,kind='board',title=pkg['name'],
                                          package=pkg,count=len(pkg['screens']),time=now()))
@@ -241,17 +266,29 @@ def save_package(db, board, pkg):
 
 class Vault:
     """Only sealed values are written to the library. macOS owns the wrapping key."""
-    def __init__(self,state):
-        self.state=state
+    def __init__(self,database):
+        self.database=database
+        self.state=database.parent
         self.lock=threading.Lock()
         self._box=None
         self._seed=None
 
-    def _master(self):
+    def _allow_new_key(self,create):
+        error='Не найден прежний ключ устройства. Восстановите доступ к Связке ключей.'
+        require(create,error)
+        with closing(sqlite3.connect(self.database.absolute().as_uri()+'?mode=ro',uri=True)) as db:
+            sealed=db.execute("""SELECT EXISTS(SELECT 1 FROM team_servers)
+                    OR EXISTS(SELECT 1 FROM team_rooms WHERE length(invite)>0)
+                    OR EXISTS(SELECT 1 FROM team_local WHERE k IN ('identity','internet-secret')
+                              OR k GLOB 'blob-in:*' OR k GLOB 'blob-out:*')""").fetchone()[0]
+            require(not sealed and not any(m.get('encrypted') for m in local(db,'models',{}).values()),error)
+
+    def _master(self,create):
         default=Path.home()/'Library/Application Support/AtlasCanvas'
         if os.environ.get('ATLAS_TESTING')=='1' and self.state!=default.resolve():
             file=self.state/'fixture.key'
             if not file.exists():
+                self._allow_new_key(create)
                 with file.open('xb') as f:
                     os.fchmod(f.fileno(),0o600)
                     f.write(secrets.token_bytes(32))
@@ -263,20 +300,21 @@ class Vault:
             account=hashlib.sha256(str(self.state).encode()).hexdigest()
             value=ring.get_password('local.artifactcanvas.Atlas',account)
             if value is None:
+                self._allow_new_key(create)
                 value=secrets.token_hex(32)
                 ring.set_password('local.artifactcanvas.Atlas',account,value)
             return bytes.fromhex(value)
         except Exception as exc:
             raise ValueError('Не удалось открыть Связку ключей. Разрешите Атласу доступ на своём Mac.') from exc
 
-    def _get(self):
+    def _get(self,create=False):
         with self.lock:
             if self._box is None:
-                self._box=SecretBox(self._master())
+                self._box=SecretBox(self._master(create))
             return self._box
 
     def seal(self,secret):
-        return base64.b64encode(self._get().encrypt(secret.encode())).decode()
+        return base64.b64encode(self._get(create=True).encrypt(secret.encode())).decode()
 
     def open(self,token):
         try:return self._get().decrypt(base64.b64decode(token,validate=True)).decode()
@@ -303,13 +341,13 @@ class Store:
     def __init__(self, path):
         self.path=path
         self.debug=DebugLog(path.parent)
-        self.vault=Vault(path.parent)
+        self.vault=Vault(path)
         self.changed=threading.Condition()
         self.serial=1
         self.points={}
         self._write=threading.local()
         self.stopping=threading.Event()
-        with self.db() as db:
+        with closing(sqlite3.connect(path,timeout=12)) as db, db:
             initialize(db)
             if not local(db,'local-id'):
                 save_local(db,'local-id',secrets.token_hex(32))
@@ -371,6 +409,10 @@ class Store:
         packets=transport.pack(self.vault.seed(db),info['peer'],info['project'],info['epoch'],event)
         db.executemany('INSERT INTO team_outbox(board,op,data) VALUES(?,?,?)',
                        [(board,p['op'],p['body']) for p in packets])
+        if event.get('kind')!='models':
+            # A multi-part edit is sent only when its final packet is accepted.
+            save_local(db,'delivery-out:'+board,dict(peer=info['peer'],epoch=info['epoch'],project=info['project'],
+                op=packets[-1]['op'],state='local',blob=event.get('hash') if event.get('kind')=='blob-snapshot' else None))
 
     def event(self,db,board,kind,*,event_id=None,**payload):
         may_edit(db,board)

@@ -42,9 +42,37 @@ window.atlasScope=(()=>{
   }
 
   const t=word=>window.atlasLanguage.t(word);
-  const library=new URLSearchParams(location.search).has('library');
+  const params=new URLSearchParams(location.search);
+  const library=params.has('library')&&!params.get('item');
+  const services={
+    get ask(){return this.tasks&&this.assistants;},
+    get inbox(){return this.team||this.tasks||this.discussions;}
+  };
+  for(const name of ['discussions','tasks','assistants','backups','notifications','tools','lessons','diagnostics','team']){
+    Object.defineProperty(services,name,{enumerable:true,get:()=>window.atlasServices?.[name]!==false});
+  }
+  Object.freeze(services);
   const sections=[['folder','Проекты'],['inbox','Входящие'],['chat','Диалоги'],['work','Задачи'],['screens','Все экраны']];
+  function serviceControl(key,node){
+    node.dataset.atlasControl=key;
+    node.hidden=!services[key];
+    return node;
+  }
+  addEventListener('atlas-services-changed',()=>{
+    for(const node of document.querySelectorAll('[data-atlas-control]'))node.hidden=!services[node.dataset.atlasControl];
+  });
+  function sectionEnabled(id){
+    return id==='chat'?services.discussions:id==='work'?services.tasks:id==='inbox'?services.inbox:true;
+  }
   function available(p){return !!p&&!['revoked','denied'].includes(p.state);}
+  function projectLink(hash,projects){
+    const url=hash.get('target')||'',parts=new URLSearchParams(url.slice(url.indexOf('#')+1));
+    const id=parts.get('board')||hash.get('project'),frame=parts.get('frame');
+    if(!/^shared-[0-9a-f]{32}$/.test(id)||!projects?.some(v=>v.board===id&&available(v)))return '';
+    const params=new URLSearchParams(frame?{frame}:{panel:'chat'});
+    if(frame&&parts.has('element'))params.set('element',parts.get('element'));
+    return '/index.html?item='+id+'#'+params;
+  }
   function kind(p){
     if(!available(p))return t('Доступ отозван');
     if(!p.role&&!p.board?.startsWith('shared-'))return t('Личный');
@@ -166,6 +194,6 @@ window.atlasScope=(()=>{
     if(!library&&data)saveView(true);
     return goToScene('/index.html?library#'+hash,Promise.all([saveQueue,writeQueue]));
   }
-  return {icon,sections,kind,label,available,picker,questionKey,count,frameLoading,fitPreview,section,discuss:board=>section('chat',board),
+  return {icon,services,serviceControl,sections,sectionEnabled,kind,label,available,projectLink,picker,questionKey,count,frameLoading,fitPreview,section,discuss:board=>section('chat',board),
     bind,depart,push,checkpoint,previous,backLabel,back};
 })();

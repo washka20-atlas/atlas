@@ -169,6 +169,8 @@ def track_incoming(db,board,actor,section,keys,current,revision,issues,version=N
         details={'items':issues}
         if version:details['version']=version
         conflict(db,board,actor,details,identifier)
+        return 'blocked'
+    return 'applied'
 
 
 def replacement_checkpoint(db,board,actor,event,current,prior):
@@ -280,7 +282,7 @@ def apply_patch(store,db,root,board,actor,event):
         local_change['anchor']=a
         db.execute('UPDATE team_jobs SET output=? WHERE board=? AND id=?',
                    (json.dumps(local_change),board,replacement['writer']))
-    track_incoming(db,board,actor,'fields',changes['fields'],pkg,revision,conflicts,vid)
+    return track_incoming(db,board,actor,'fields',changes['fields'],pkg,revision,conflicts,vid)
 
 
 def layout_changed(store,db,board,before,after):
@@ -320,7 +322,7 @@ def apply_layout(db,board,actor,event):
         if local(db,'rules:'+board,{}).get('accept','any')!='any':
             conflict(db,board,actor,dict(items=[dict(section='primary',key=key,theirs=value,blocked=True)
                                                  for key,(_,value) in event['values'].items()]))
-            return
+            return 'blocked'
     updates=event['values']
     for sid,(_,v) in updates.items():
         text(sid,512)
@@ -334,16 +336,17 @@ def apply_layout(db,board,actor,event):
     conflicts=[]
     merge_map(db,board,layout.setdefault(field,{}),updates,conflicts,field,superseded(db,board,field,event))
     variants.write(db,'layouts',key,layout)
-    track_incoming(db,board,actor,field,updates,layout[field],event.get('edit_id'),conflicts)
+    return track_incoming(db,board,actor,field,updates,layout[field],event.get('edit_id'),conflicts)
 
 
 def receive_edit(store,db,root,board,actor,e):
+    """Return a receipt state, or None for a non-edit event."""
     kind=e['kind']
     if kind in ('patch','replace'):
         require(('replacement' in e)==(kind=='replace'),INVALID)
-        apply_patch(store,db,root,board,actor,e)
+        return apply_patch(store,db,root,board,actor,e)
     elif kind=='layout':
-        apply_layout(db,board,actor,e)
+        return apply_layout(db,board,actor,e)
     elif kind=='note':
         info=room(db,board)
         require(info['share_notes'],'Обмен заметками выключен.')
@@ -357,7 +360,7 @@ def receive_edit(store,db,root,board,actor,e):
             conflicts.append(dict(section='notes',key=sid,ours=old.get('text'),theirs=body))
         else:
             variants.write(db,'notes',k,dict(text=body,writer=actor,seq=old.get('seq',0)+1))
-        track_incoming(db,board,actor,'notes',[sid],{sid:old.get('text')},e.get('edit_id'),conflicts)
+        return track_incoming(db,board,actor,'notes',[sid],{sid:old.get('text')},e.get('edit_id'),conflicts)
     elif kind=='rename':
         meta=variants.record(db,'library-meta',board) or {'id':board}
         variants.write(db,'library-meta',board,{**meta,'title':text(e['title'],160)})
@@ -375,8 +378,8 @@ def receive_edit(store,db,root,board,actor,e):
             for name in ['proposal','decisions','anchor_version']:note.pop(name,None)
             note['anchor_version']=projects.save_version(db,board,'К замечанию','anchor',snap)
             db.execute('INSERT INTO review_comments(board,body) VALUES(?,?)',(board,packed(note)))
-    else:return False
-    return True
+    else:return None
+    return 'applied'
 
 
 def issue_for(event,section,key):
@@ -462,13 +465,14 @@ def apply_resolution(db,root,board,decision):
         if issue['resolved']!=side:
             # Opposite concurrent choices form a new pair. Neither silently wins.
             fresh=dict(section=section,key=key,ours=current,theirs=issue[side])
-            track_incoming(db,board,actor,section,[key],{key:current},decision['id'],[fresh])
-        return
+            return track_incoming(db,board,actor,section,[key],{key:current},decision['id'],[fresh])
+        return 'applied'
     version=projects.save_version(db,board,'До разрешения конфликта','conflict',snap)
     apply_choice(db,board,snap,issue,issue[side],actor)
     issue.update(resolved=side,decider=actor,version=version,expected=decision['selected'])
     db.execute('UPDATE team_feed SET body=? WHERE board=? AND id=?',(packed(event),board,event['id']))
     save_local(db,slot,{'edit':decision['id'],'event':event['id'],'resolved':issue['pair']})
+    return 'applied'
 
 
 def resolve(team,db,board,args):

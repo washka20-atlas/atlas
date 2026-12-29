@@ -11,7 +11,6 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'macOS'))
 from collaboration import Team
-import reviews
 from team_jobs import Jobs
 from team_store import by_event, local, packed, save_local, store_event, uid
 import variants
@@ -33,8 +32,6 @@ class Queue(unittest.TestCase):
         self.addCleanup(self.team.close)
         self.store = self.team.store
         with self.store.db() as db:
-            db.execute('CREATE TABLE records(space TEXT,k TEXT,rev INTEGER,body BLOB,PRIMARY KEY(space,k))')
-            reviews.initialize(db)
             self.actor = self.store.actor(db, 'local')
             package = dict(name='Заказ', key='local', files={'b.html':'<p>private HTML</p>'},
                            screens=[dict(id='b', file='b.html', title='Оплата')])

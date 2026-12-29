@@ -114,11 +114,11 @@ const {spawn}=require('node:child_process'),{once}=require('node:events'),{pathT
    await trashTab.click();assert.equal(await clear.isDisabled(),true);
    await allTab.click();await trash('Личная доска');await trash('Артефакт QA');
    await trashTab.click();
-   async function confirmBulk(){
+   async function confirmBulk(count='1 холст и 1 артефакт'){
      await clear.click();
      const dialog=p.getByRole('dialog',{name:'Очистить корзину?'});
      await dialog.waitFor();
-     assert.ok((await dialog.innerText()).includes('1 холст и 1 артефакт'));
+     assert.ok((await dialog.innerText()).includes(count));
      assert.ok(await dialog.getByRole('button',{name:'Отмена'}).evaluate(n=>n===document.activeElement));
      return dialog;
    }
@@ -138,10 +138,18 @@ const {spawn}=require('node:child_process'),{once}=require('node:events'),{pathT
    await p.getByRole('button',{name:'Восстановить «Блокнот»'}).waitFor();
    await allTab.click();await trash('Личная доска');await trashTab.click();
    await p.locator('#libquery').fill('Блокнот');assert.equal(await p.locator('.trash-actions').count(),1);
-   bulk=await confirmBulk();assert.ok((await bulk.innerText()).includes('Поиск не ограничивает очистку.'));
+   bulk=await confirmBulk('1 артефакт');assert.ok((await bulk.innerText()).includes('Остальные элементы останутся в корзине.'));
    await bulk.getByRole('button',{name:'Очистить корзину',exact:true}).click();
    await p.locator('#toast').filter({hasText:'Очистка завершена.'}).waitFor();
-   await p.locator('#libquery').fill('');assert.equal(await clear.isDisabled(),true);
+   await p.locator('#libquery').fill('');
+   await p.getByRole('button',{name:'Восстановить «Личная доска»'}).waitFor();
+   await peer.reload();await peer.getByRole('button',{name:'Корзина',exact:true}).click();
+   await peer.getByRole('button',{name:'Восстановить «Личная доска»'}).waitFor();
+   assert.equal(await peer.locator('.trash-actions').count(),1);
+   bulk=await confirmBulk('1 холст');
+   await bulk.getByRole('button',{name:'Очистить корзину',exact:true}).click();
+   await p.getByText('Корзина пуста.',{exact:true}).waitFor();
+   assert.equal(await clear.isDisabled(),true);
    await peer.reload();await peer.getByRole('button',{name:'Корзина',exact:true}).click();
    await peer.getByText('Корзина пуста.',{exact:true}).waitFor();
    await peer.getByRole('button',{name:'Все',exact:true}).click();

@@ -355,6 +355,36 @@ class TransportTests(unittest.TestCase):
                 app.pair()
             self.assertEqual(list(Path(directory).iterdir()), [])
 
+    def test_timed_out_presence_does_not_poison_next_push(self):
+        class Stall(BaseHTTPRequestHandler):
+            def log_message(self, *_):pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers['Content-Length']))
+                if self.path=='/v1/presence':
+                    time.sleep(.5)
+                    return
+                self.send_response(200)
+                self.send_header('Content-Length','9')
+                self.end_headers()
+                self.wfile.write(b'{"seq":1}')
+
+        with ThreadingHTTPServer(('127.0.0.1',0),Stall) as httpd:
+            worker=threading.Thread(target=httpd.serve_forever,kwargs={'poll_interval':.02})
+            worker.start()
+            try:
+                relay=Relay(f'http://127.0.0.1:{httpd.server_port}',self.token)
+                relay.delivery_reports=True
+                args=dict(project=self.project,epoch=1,body=base64.b64encode(os.urandom(128)).decode())
+                with patch('transport.TIMEOUT',.15),relay.sending():
+                    with self.assertRaises(RelayError) as err:
+                        relay.call('presence',delivery=True,**args)
+                    self.assertEqual(err.exception.code,'timeout')
+                    self.assertEqual(relay.call('push',op='a'*32,**args),{'seq':1})
+            finally:
+                httpd.shutdown()
+                worker.join()
+
     def test_no_redirect_or_error_echo(self):
         seen = []
 

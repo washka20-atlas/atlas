@@ -25,6 +25,8 @@ const engines=require(process.env.ATLAS_PLAYWRIGHT||'playwright');
  const c=id=>p.locator('.card[data-id="'+id+'"]');
  await c('home').waitFor();assert.equal(await p.locator('#side h2').innerText(),'Экраны');assert.equal(await p.locator('.flowlabel').count(),0);
  await p.locator('.navscreen[data-id="home"]').click();await p.locator('#bridgeAction').click();await btn('Снять выбор в MCP').waitFor();
+ const pluginTarget=await p.evaluate(()=>window.atlasHost.pluginTarget());
+ assert.deepEqual(pluginTarget,{document:board,screen:'home',revision:Number(rpc('library_read',{board_id:board}).revision.split('.')[0])});
  await p.locator('#reviewButton').click();await btn('Замечание для MCP').click();
  const f=c('home').locator('iframe'),bounds=await f.boundingBox(),dims=await f.evaluate(n=>[n.offsetWidth,n.offsetHeight]);
  const rect=await c('home').frameLocator('iframe').locator('#submit').evaluate(n=>n.getBoundingClientRect().toJSON());

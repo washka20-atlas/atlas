@@ -88,7 +88,7 @@ class SetupAdvisor:
         self.pending = {}
         self.lock = threading.Lock()
 
-    def plan(self, args):
+    def plan(self, args, stop=None):
         from team_jobs import cloud
         require(not args.keys() - {'action','model','text','language','confirm'}, INVALID)
         prompt = text(args.get('text'),1200)
@@ -118,7 +118,7 @@ class SetupAdvisor:
         try:
             secret = self.store.vault.open(cfg['encrypted']) if cfg.get('encrypted') else ''
             answer = providers.ask(cfg,secret,PROMPT+json.dumps(prompt,ensure_ascii=False),
-                                   self.store.stopping,lambda _step: None)
+                                   stop or self.store.stopping,lambda _step: None)
             plan = parse_plan(answer['text'])
         except (ValueError,TypeError,KeyError,OSError,RuntimeError,RecursionError):
             raise ValueError(UNAVAILABLE) from None

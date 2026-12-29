@@ -271,5 +271,9 @@ function result(saved){
     <p>${pending?'Голоса разошлись. Вопрос остаётся открытым.':'Решение принято.'}</p>
   </section>`;
 }
-return {show:showLesson,result,reset(){state.exercise=firstSession()},pause(){clearTimeout(practiceTimer)}};
+return {show:showLesson,result,reset(){state.exercise=firstSession()},pause(){clearTimeout(practiceTimer)},
+ resume(){
+  clearTimeout(practiceTimer);
+  if(state.page==='learn'&&state.exercise?.scene==='analyze'&&!state.exercise.checked)runAnalysis();
+ }};
 };

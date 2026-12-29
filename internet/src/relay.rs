@@ -5,7 +5,8 @@ use serde::{Deserialize, Deserializer, de::Error};
 use serde_json::json;
 use tokio::sync::watch;
 
-const REGIONS: [(&str, fn() -> RelayConfig); 4] = [
+type Region = (&'static str, fn() -> RelayConfig);
+pub(crate) const REGIONS: [Region; 4] = [
     ("eu", prod::default_eu_relay),
     ("use", prod::default_na_east_relay),
     ("usw", prod::default_na_west_relay),
@@ -14,27 +15,40 @@ const REGIONS: [(&str, fn() -> RelayConfig); 4] = [
 const MAX_COMMAND: usize = 128;
 
 #[derive(Default)]
-pub struct Choice(Option<RelayConfig>);
+pub struct Choice(Vec<RelayConfig>);
 
 impl<'de> Deserialize<'de> for Choice {
     fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
-        let code = String::deserialize(input)?;
-        if code == "auto" {
-            return Ok(Self::default());
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Selection {
+            Single(String),
+            Multiple(Vec<String>),
         }
-        REGIONS
+        let names = match Selection::deserialize(input)? {
+            Selection::Single(name) if name == "auto" => return Ok(Self::default()),
+            Selection::Single(name) => vec![name],
+            Selection::Multiple(names) if (2..=4).contains(&names.len()) => names,
+            _ => return Err(D::Error::custom("invalid relay count")),
+        };
+        let configs: Vec<_> = REGIONS
             .into_iter()
-            .find(|(region, _)| *region == code)
-            .map(|(_, config)| Self(Some(config())))
-            .ok_or_else(|| D::Error::custom("invalid relay"))
+            .filter(|(region, _)| names.iter().any(|name| name == region))
+            .map(|(_, config)| config())
+            .collect();
+        if configs.len() != names.len() {
+            return Err(D::Error::custom("unknown or repeated relay"));
+        }
+        Ok(Self(configs))
     }
 }
 
 impl Choice {
     pub fn map(self) -> RelayMap {
-        match self.0 {
-            Some(config) => RelayMap::from_iter([config]),
-            None => prod::default_relay_map(),
+        if self.0.is_empty() {
+            prod::default_relay_map()
+        } else {
+            RelayMap::from_iter(self.0)
         }
     }
 }
@@ -87,7 +101,7 @@ async fn switch(endpoint: &Endpoint, current: &RelayMap, next: RelayMap) {
     }
 }
 
-fn region(url: &RelayUrl) -> Option<&'static str> {
+pub(crate) fn region(url: &RelayUrl) -> Option<&'static str> {
     REGIONS
         .into_iter()
         .find(|(_, config)| &config().url == url)
@@ -160,6 +174,29 @@ mod tests {
             assert_eq!(region(&urls[0]), Some(code));
         }
         assert_eq!(region(&"https://example.invalid".parse().unwrap()), None);
+    }
+
+    #[test]
+    fn automatic_selection_requires_distinct_known_regions() {
+        let chosen = commands("{\"relay\":[\"use\",\"eu\"]}\n");
+        assert_eq!(
+            chosen,
+            RelayMap::from_iter([prod::default_na_east_relay(), prod::default_eu_relay()])
+        );
+        assert_eq!(
+            commands("{\"relay\":[\"use\",\"usw\",\"ap\",\"eu\"]}\n"),
+            prod::default_relay_map()
+        );
+        for invalid in [
+            json!([]),
+            json!(["eu"]),
+            json!(["eu", "eu"]),
+            json!(["eu", "auto"]),
+            json!(["eu", "other"]),
+            json!(["eu", "use", "ap", "usw", "ap"]),
+        ] {
+            assert!(commands(&format!("{}\n", json!({"relay":invalid}))).is_empty());
+        }
     }
 
     #[test]

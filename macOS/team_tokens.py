@@ -32,8 +32,9 @@ def issue(jobs,db,action,board,args):
     require(type(duration) is int and 1<=duration<=1440,'Укажите срок от 1 минуты до суток.')
     title=text(args['text'],2000)
     thread=text(args.get('thread') or '',64,True)
+    require(not thread or jobs.team.enabled('discussions'),'Обсуждения выключены на этом Mac.')
     if thread:require(by_event(db,board,thread)['kind']=='message','Неверное обсуждение.')
-    context=context_for(db,jobs.team.root,board,thread,anchor)
+    context=context_for(db,jobs.team.root,board,thread,anchor,discussions=jobs.team.enabled('discussions'))
     label=kind.upper()
     token=secrets.token_hex(32)
     raw=uid()
@@ -72,8 +73,10 @@ def handle(team,header,params):
         request=by_event(db,board,job['request'])
         result={'ok':True}
         if action=='context':
+            context=request['context']
+            if not team.enabled('discussions'):context={**context,'comments':[],'messages':[]}
             return dict(id=job['id'],task=request['text'],expires=item['expires'],anchor=request['anchor'],
-                        can_propose=item['access'].endswith(':variant'),**request['context'])
+                        can_propose=item['access'].endswith(':variant'),**context)
         if action=='claim':
             require(job['state']=='queued','Задание уже занято.')
             team.jobs.status(db,job,'running','Исполнитель начал работу')
