@@ -103,10 +103,10 @@ class Recovery(unittest.TestCase):
         sync=self.team.sync
         sync.store.debug.set(True)
         net=sync.internet
-        eventually(lambda:self.call('relay_status'),lambda r:r['target']=='eu' and not r['checking'])
+        eventually(lambda:self.call('relay_status'),lambda r:r['target']=='use' and not r['checking'])
         net.apply_relay()
         original=net.guests[self.url]
-        self.assertEqual(original.relay,'eu')
+        self.assertEqual(original.relay,['use','usw'])
         initial=eventually(lambda:self.status(board),lambda s:not s['queued'])['cursor']
         connections=transport.Relay._connection
         receive=transport._Incoming.recv
@@ -119,7 +119,7 @@ class Recovery(unittest.TestCase):
                 if path=='/v1/status' and client.guest:
                     # The automatic probe still ranks the unreachable route first.
                     net.apply_relay()
-                    if client.guest.relay=='eu':
+                    if client.guest.relay==['use','usw']:
                         blocked.append(client._port)
                         raise TimeoutError()
                     if not queued.wait(5):raise TimeoutError()

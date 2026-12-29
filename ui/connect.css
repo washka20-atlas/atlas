@@ -59,6 +59,14 @@
 .atlas-connect .ac-row>span {text-align:right}
 .atlas-connect .ac-row:has(+.ac-progress) {border-bottom:0;padding-bottom:6px;font-variant-numeric:tabular-nums}
 .atlas-connect .ac-progress {display:block;width:100%;height:12px;accent-color:var(--ac-primary)}
+.atlas-connect .ac-download,.atlas-connect .ac-metrics {display:flex;align-items:center;justify-content:space-between;gap:6px 12px;flex-wrap:wrap;margin-top:12px}
+.atlas-connect .ac-download .ac-warning {margin:0 0 6px}
+.atlas-connect .ac-network {font-size:14px;font-variant-numeric:tabular-nums}
+.atlas-connect .ac-network .ac-note {margin-top:4px}
+.atlas-connect .ac-network .ac-row {font-size:13px}
+.atlas-connect .ac-network .ac-copy {flex:none}
+.atlas-connect .ac-network .ac-details {border:0;padding:4px 0}
+.atlas-connect .ac-metrics strong {font-weight:550}
 .atlas-connect .ac-copy {min-width:0}
 .atlas-connect .ac-copy .ac-note {margin-top:5px;font-size:13px}
 .atlas-connect .ac-notice {border-radius:8px;background:var(--tint);padding:14px 16px;font-size:14px;margin:17px 0 4px}
@@ -107,6 +115,9 @@
 .atlas-connect .ac-icon {display:block;position:relative;width:38px;height:26px;margin:2px auto 12px;border:2px solid var(--accent);border-radius:5px;background:var(--tint)}
 .atlas-connect .ac-screen::before {content:"";position:absolute;inset:auto -6px -6px;height:2px;border-radius:2px;background:var(--accent)}
 .atlas-connect .ac-server {width:34px;background:repeating-linear-gradient(0deg,var(--tint) 0 6px,var(--accent) 6px 8px)}
+.atlas-connect .ac-direct .ac-server {border:0;background:none;display:grid;place-items:center}
+.atlas-connect .ac-direct .ac-server::before {content:'↔';color:var(--accent);font:500 27px/1 system-ui}
+.atlas-connect .ac-direct .ac-point:not(:last-child)::after {border-color:var(--accent)}
 @media(max-width:550px){
   .atlas-connect {width:calc(100vw - 16px);max-height:calc(100dvh - 16px);border-radius:12px}
   .atlas-connect .ac-top {padding-block:10px}

@@ -1,12 +1,14 @@
 {
-  "version": "0.4.8",
-  "build": 14,
+  "version": "0.4.9",
+  "build": 15,
   "en": [
-    "Test build. When inviting someone over the internet, try iroh-blobs for the first copy of a project. Both Macs need Atlas 0.4.8. Existing projects keep their original connection.",
-    "The first copy is compressed before encryption and resumes after interruptions. The recipient can check the transfer size and route."
+    "Automatic mode checks UDP across multiple iroh relays. See the current route, latency and speed, plus NAT information when both Macs run this beta.",
+    "Pause, resume or cancel one incoming project without stopping the others. Router port mapping is optional and off by default.",
+    "Accelerated first downloads use Zstandard when both Macs support it. Transfers with 0.4.8 keep using the previous format."
   ],
   "ru": [
-    "Тестовая сборка. В новом приглашении через интернет можно ускорить первую загрузку через iroh-blobs. На обоих Mac нужен Атлас 0.4.8. Существующие проекты работают по прежней схеме.",
-    "Атлас сжимает копию до шифрования и продолжает загрузку после обрыва. У получателя видны размер передачи и маршрут."
+    "В автоматическом режиме Атлас проверяет UDP на нескольких шлюзах iroh. В окне обмена видны маршрут, задержка и скорость. Для диагностики NAT с обеих сторон обновите оба Mac.",
+    "Первую загрузку проекта можно приостановить, продолжить или отменить отдельно от остальных. Автоматический проброс порта на роутере по умолчанию выключен.",
+    "Для ускоренной первой загрузки Атлас использует Zstandard, если оба Mac поддерживают этот формат. При подключении к 0.4.8 сохраняется прежний формат."
   ]
 }

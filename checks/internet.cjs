@@ -57,9 +57,26 @@ async function replay(page,board){
   await page.evaluate(board=>{
     const host=window.atlasHost,api=host.api;
     window.reconnects=[];
+    window.downloads=[];
+    window.staleReads=[];
+    window.refreshed=false;
+    let cancelled=false;
+    window.addEventListener('atlas-dashboard-refresh',()=>{if(cancelled)window.refreshed=true;});
     window.showConnection=patch=>{
       if(!patch){host.api=api;return;}
+      const original={...patch};
       host.api=async(path,args,signal)=>{
+        if(path==='team'&&args?.action?.startsWith('download_')){
+          window.downloads.push(args);
+          if(args.action==='download_cancel')cancelled=true;
+          if(args.action==='download_pause'){
+            Object.assign(patch,{download_paused:true,connection:'waiting',progress:null,
+              saved:original.progress?{...original.progress,bytes:original.progress.offset}:null});
+          }
+          if(args.action==='download_resume')Object.assign(patch,{download_paused:false,saved:null,progress:null},original);
+          return {ok:true};
+        }
+        if(cancelled&&path==='team'&&args?.board===board&&['state','settings'].includes(args.action))window.staleReads.push(args.action);
         if(path==='team'&&args?.action==='internet_reconnect'){
           window.reconnects.push(args);
           Object.assign(patch,{connection:'waiting',issue:'',error:'',can_reconnect:false});
@@ -74,6 +91,46 @@ async function replay(page,board){
   },board);
   return patch=>page.evaluate(patch=>window.showConnection(patch),patch);
 }
+async function liveNetwork(page,role){
+  await page.bringToFront();
+  const panel=connect(page).locator('.ac-network');
+  await panel.getByText(/^Напрямую · \d+ мс$/).waitFor();
+  await panel.getByText(/Приём .*\/с · Отправка .*\/с/).waitFor();
+  if(!await panel.locator('details').evaluate(n=>n.open))await panel.getByText('Сеть и NAT').click();
+  await panel.getByText('Стабильный',{exact:true}).nth(1).waitFor();
+  assert.doesNotMatch(await panel.innerText(),/iroh:\/\/|(?:\d{1,3}\.){3}\d{1,3}|::1\b|[a-f0-9]{64}/);
+  await shot(page,'active-'+role);
+}
+async function downloadControls(guest,board,stage){
+  const panel=connect(guest);
+  const pause=button(panel,'Приостановить'),resume=button(panel,'Возобновить загрузку');
+  const cancel=button(panel,'Отменить загрузку');
+  const count=await guest.evaluate(()=>window.downloads.length);
+  await pause.click();
+  await panel.getByText('Загрузка на паузе',{exact:true}).waitFor();
+  assert.ok(await button(panel,'Переподключиться').isHidden());
+  if(stage!=='waiting')await panel.getByText(/Сохранено для докачки/).waitFor();
+  assert.ok(await panel.getByText(/^Приём .*\/с/).isHidden());
+  await shot(guest,stage+'-manual');
+  await cancel.click();
+  await panel.getByText(/Права доступа у владельца не изменятся/).waitFor();
+  await button(panel,'Назад').click();
+  await resume.click();
+  await pause.waitFor();
+  assert.deepEqual(await guest.evaluate(n=>window.downloads.slice(n),count),
+    [{action:'download_pause',board},{action:'download_resume',board}]);
+}
+async function cancelDownload(guest,board,show,blobs){
+  const panel=connect(guest);
+  await show({state:'receiving',blobs,connection:'waiting',download_paused:true});
+  await button(panel,'Возобновить загрузку').waitFor();
+  await button(panel,'Отменить загрузку').click();
+  await button(panel,'Удалить фрагменты').click();
+  await panel.waitFor({state:'hidden'});
+  const result=await guest.evaluate(()=>[window.downloads.at(-1),window.refreshed,window.staleReads]);
+  assert.deepEqual(result,[{action:'download_cancel',board},true,[]]);
+  await show(null);
+}
 async function transfer(guest,board,show){
   const panel=connect(guest),retry=button(panel,'Переподключиться');
   const progress=panel.getByRole('progressbar',{name:'Получено пакетов'});
@@ -83,22 +140,37 @@ async function transfer(guest,board,show){
   assert.ok(await progress.isHidden()&&await retry.isHidden());
   assert.doesNotMatch(await panel.innerText(),/%|из 0|iroh:\/\/|atlas:\/\/|[a-f0-9]{64}/);
   await shot(guest,'waiting');
-  const progressState={...copy,connection:'transferring',progress:{direction:'pull',bytes:131072,total:524288}};
+  await downloadControls(guest,board,'waiting');
+  const local={udp4:true,udp6:false,public4:true,public6:false,mapping:'stable'};
+  const network={local,peer:{...local,mapping:'varies'},path:{route:'relay',rtt_ms:87,rx_bps:375,tx_bps:2048}};
+  const progressState={...copy,network,connection:'transferring',progress:{direction:'pull',bytes:131072,total:524288}};
   await show(progressState);
   await panel.getByText('Получаем изменения · 128 / 512 КиБ',{exact:true}).waitFor();
   assert.equal(await progress.getAttribute('value'),'131072');
   assert.equal(await progress.getAttribute('max'),'524288');
   assert.ok(await retry.isHidden());
+  await panel.getByText('Через шлюз iroh · 87 мс').waitFor();
+  await panel.getByText('Приём 375 Б/с · Отправка 2 КиБ/с').waitFor();
+  await panel.getByText(/попытку прямого соединения/).waitFor();
+  await panel.getByText('Сеть и NAT').click();
+  await panel.getByText('Стабильный',{exact:true}).waitFor();
+  await panel.getByText('Меняется',{exact:true}).waitFor();
   await shot(guest,'progress');
   const part={direction:'pull',seq:5,after:4,latest:17,offset:1048576,bytes:1310720,total:4194304};
-  await show({...copy,connection:'transferring',progress:part});
+  await show({...copy,network:{...network,peer:null},connection:'transferring',progress:{...part,route:'direct',rtt_ms:15,rx_bps:1048576}});
+  await panel.getByText('Напрямую · 15 мс').waitFor();
+  await panel.getByText(/Приём 1 МиБ\/с/).waitFor();
+  await panel.getByText('Данных пока нет',{exact:true}).waitFor();
+  assert.ok(await panel.getByText(/попытку прямого соединения/).isHidden());
   await panel.getByText('Получаем изменение 5 / 17 · 1280 / 4096 КиБ',{exact:true}).waitFor();
   await panel.getByText('Сохранено для докачки · 1024 КиБ',{exact:true}).waitFor();
   await shot(guest,'resume');
+  await downloadControls(guest,board,'ordinary');
   await show({...copy,connection:'error',issue:'paused',can_reconnect:true,error:'Не удалось проверить пакет.'});
   await button(panel,'Повторить').waitFor();
   await button(panel,'Диагностика').waitFor();
   await panel.getByText(/Повтор остановлен/).waitFor();
+  await panel.getByText('Ошибка обмена',{exact:true}).waitFor();
   await shot(guest,'paused');
   await show({...copy,transfer:{received:2,total:9}});
   await panel.getByText('2 из 9',{exact:true}).waitFor();
@@ -174,8 +246,10 @@ async function blobTransfer(a,b,open,actions,direct){
   await button(right,'Разрешить и подключиться').click();
   await words(guest).first().waitFor();
   const show=await replay(guest,board);
-  const progress={direction:'pull',blobs:true,total:1048576,bytes:262144,offset:131072,route:'relay'};
-  await show({state:'receiving',connection:'transferring',progress});
+  const progress={direction:'pull',blobs:true,total:1048576,bytes:262144,offset:131072,route:'relay',rx_bps:8192,rtt_ms:55};
+  // Фоновый канал доски идёт напрямую, снимок в этот момент загружается через шлюз.
+  const network={local:null,peer:null,path:{route:'direct',rtt_ms:2,rx_bps:256,tx_bps:1024}};
+  await show({state:'receiving',connection:'transferring',progress,network});
   await owner.bringToFront();
   await words(owner).first().waitFor();
   assert.ok(JSON.stringify(await words(owner).allTextContents())===JSON.stringify(await words(guest).allTextContents()));
@@ -194,8 +268,10 @@ async function blobTransfer(a,b,open,actions,direct){
   });
   assert.match(almost,/99% · 69,99 МиБ из 70 МиБ/);
   assert.doesNotMatch(await right.innerText(),/Получено пакетов|Ждём первый пакет|Получаем изменение/);
-  await right.getByText(/Через шлюз iroh/).waitFor();
+  await right.getByText('Через шлюз iroh · 55 мс').waitFor();
+  await right.getByText('Приём 8 КиБ/с',{exact:true}).waitFor();
   await shot(guest,'blob-progress');
+  await downloadControls(guest,board,'blob');
   await show({state:'receiving',connection:'offline',issue:'interrupted',progress:null,saved:{...progress,bytes:progress.offset,offset:0}});
   await right.getByText(/продолжится автоматически/).waitFor();
   assert.equal(await meter.getAttribute('value'),String(progress.offset));
@@ -206,14 +282,17 @@ async function blobTransfer(a,b,open,actions,direct){
   const {blobResult}= (await settings(b,board)).room;
   assert.ok(blobResult.total>0&&blobResult.original>=payload.length);
   assert.match(blobResult.route,/^(direct|relay|unknown)$/);
-  assert.match(await right.innerText(),/Получено · [\d,]+ КиБ · До сжатия · 1 МиБ/);
+  assert.equal(blobResult.codec,'zstd-v1');
+  assert.match(await right.innerText(),/Получено · [\d,]+ (?:КиБ|Б) · До сжатия · 1 МиБ.*Zstandard/);
   const accepted=(await b.api('items?id='+board)).value;
   assert.ok(accepted.package.files['home.html'].endsWith(payload));
   await guest.evaluate(()=>window.atlasLanguage.set('en'));
   await right.getByText('Initial download',{exact:true}).waitFor();
-  await right.getByText(/Received · [\d.]+ KiB · Before compression · 1 MiB/).waitFor();
+  await right.getByText(/Received · [\d.]+ (?:KiB|B) · Before compression · 1 MiB.*Zstandard/).waitFor();
   assert.doesNotMatch(await right.innerText(),/[А-Яа-яЁё]|iroh:\/\/|atlas:\/\/|[a-f0-9]{64}/);
   await shot(guest,'blob-complete-en');
+  await guest.evaluate(()=>window.atlasLanguage.set('ru'));
+  await cancelDownload(guest,board,show,true);
   await guest.close();await owner.close();
 }
 
@@ -342,7 +421,14 @@ async function blobTransfer(a,b,open,actions,direct){
     assert.ok(await retry.isHidden());
     assert.deepEqual(actions.map(e=>e.action),['internet_start','share','join']);
     assert.equal((await b.api('items'))[0].id,board);
-    await button(connect(guest),'Через интернет').click();
+    stage('Живые показатели и NAT на обеих сторонах');
+    await liveNetwork(owner,'owner');
+    await liveNetwork(guest,'guest');
+    await cancelDownload(guest,board,show,false);
+    await guest.locator('#hub-drawer').click();
+    await button(guest,'Настройки').click();
+    await prefs(guest).getByLabel('Раздел настроек').selectOption('internet');
+    assert.deepEqual(await guest.evaluate(()=>window.staleReads),[]);
     await prefs(guest).getByText('Каналы по приглашению').waitFor();
     await shot(guest,'guest-settings');
     stage('Остановка канала и отправка сообщения без связи');

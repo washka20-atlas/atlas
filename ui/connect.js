@@ -23,7 +23,7 @@ window.atlasConnect = (() => {
   const note=text=>el('p','ac-note',text);
   const notice=text=>el('p','ac-notice',text);
   const hint=text=>el('p','ac-warning',text);
-  const blobHelp='Первая загрузка через iroh-blobs с автоматической докачкой (эксперимент). Откройте Атлас 0.4.8 на обоих Mac. Общая локальная сеть и свой сервер не нужны. Лимит снимка — 128 МиБ, последующей правки одного экрана — 64 МиБ.';
+  const blobHelp='Первая загрузка через iroh-blobs с автоматической докачкой (эксперимент). Откройте Атлас 0.4.8 или новее на обоих Mac. Общая локальная сеть и свой сервер не нужны. Лимит снимка — 128 МиБ, последующей правки одного экрана — 64 МиБ.';
   function item(label,value,help){
     const copy=group('ac-copy',el('strong','',label));
     if(help)copy.append(note(help));
@@ -340,19 +340,19 @@ window.atlasConnect = (() => {
   async function cancelInvitation(ctx){
     await api('reject',{board:ctx.board});ctx.link='';refresh();await track(ctx);
   }
-  function blobSize(bytes){
+  function byteSize(bytes){
     const {lang,t}=window.atlasLanguage;
     const unit=bytes>=1024*1024?1024*1024:bytes>=1024?1024:1;
     const suffix=unit===1?(lang==='en'?'B':'Б'):t(unit===1024?'КиБ':'МиБ');
     return (Math.floor(bytes*100/unit)/100).toLocaleString(lang)+' '+suffix;
   }
   function blobProgress(bytes,total){
-    if(!total)return blobSize(bytes);
+    if(!total)return byteSize(bytes);
     const percent=Math.min(100,Math.floor(bytes*100/total));
     const of=window.atlasLanguage.lang==='en'?' of ':' из ';
-    return percent+'% · '+blobSize(bytes)+of+blobSize(total);
+    return percent+'% · '+byteSize(bytes)+of+byteSize(total);
   }
-  function blobRoute(route){
+  function routeLabel(route){
     return window.atlasLanguage.t(route==='direct'?'Напрямую':route==='relay'?'Через шлюз iroh':'Маршрут неизвестен');
   }
   function transferLabel(room){
@@ -389,36 +389,114 @@ window.atlasConnect = (() => {
     map.classList.toggle('ac-present',!!room.presence&&room.connection==='online');
     return map;
   }
+  function networkStatus(ctx,room){
+    if(!internet.isInternet(room.server)||!['active','receiving','pending','invited'].includes(room.state))return;
+    const net=room.network;
+    const progress=room.progress;
+    // У iroh-blobs свой канал. Замеры фонового обмена не относятся к этой загрузке.
+    const path=progress?.blobs?null:net?.path;
+    const route=progress?.route??path?.route;
+    const rtt=progress?.rtt_ms??path?.rtt_ms;
+    const rx=progress?.rx_bps??path?.rx_bps,tx=progress?.tx_bps??path?.tx_bps;
+    if(!ctx.network){
+      const routeLine=el('strong'),speed=el('span'),retry=note('Атлас периодически повторяет попытку прямого соединения.');
+      const details=el('details','ac-details'),local=el('span'),peer=el('span');
+      details.append(el('summary','','Сеть и NAT'),item('Этот Mac',local),item('Второй Mac',peer));
+      ctx.network={box:group('ac-network',group('ac-metrics',routeLine,speed),retry,details),routeLine,speed,retry,local,peer};
+    }
+    const {box,routeLine,speed,retry,local,peer}=ctx.network;
+    ctx.network.room=room;
+    if(!box.isConnected)content.append(box);
+    box.hidden=!net&&!progress?.route&&!Number.isFinite(rx);
+    if(box.hidden)return;
+    const t=window.atlasLanguage.t;
+    const rate=value=>byteSize(value)+(window.atlasLanguage.lang==='en'?'/s':'/с');
+    const inactive=room.download_paused||room.issue==='disabled'||['offline','error'].includes(room.connection);
+    routeLine.parentElement.hidden=!!inactive;
+    content.querySelector('.ac-route')?.classList.toggle('ac-direct',!inactive&&route==='direct');
+    const rates=[];
+    if(Number.isFinite(rx))rates.push(t('Приём')+' '+rate(rx));
+    if(Number.isFinite(tx))rates.push(t('Отправка')+' '+rate(tx));
+    routeLine.textContent=routeLabel(route)+(Number.isFinite(rtt)?' · '+rtt+' '+t('мс'):'');
+    speed.textContent=rates.join(' · ');
+    retry.hidden=route!=='relay'||inactive;
+    const key=JSON.stringify([net?.local,net?.peer]);
+    if(ctx.network.key!==key){
+      const {natSummary}=window.atlasDiagnosticViews;
+      local.replaceChildren(natSummary(net?.local,el));
+      peer.replaceChildren(natSummary(net?.peer,el));
+      ctx.network.key=key;
+    }
+  }
+  window.addEventListener('atlas-language',()=>{
+    if(current?.network?.box.isConnected)networkStatus(current,current.network.room);
+  });
+  function downloadControls(ctx){
+    async function change(action){
+      clearTimeout(pollTimer);
+      ctx.generation++;
+      try{
+        await api(action,{board:ctx.board});
+      }catch(error){
+        await track(ctx);
+        throw error;
+      }
+      if(action==='download_cancel'){
+        reset();dialog.close();refresh();
+        return;
+      }
+      refresh();await track(ctx);
+    }
+    const toggle=button('',()=>change(ctx.transfer.paused?'download_resume':'download_pause'));
+    const cancel=button('Отменить загрузку',()=>confirming(true),'ac-danger');
+    const keep=button('Назад',()=>confirming(false));
+    const remove=button('Удалить фрагменты',()=>change('download_cancel'),'ac-danger');
+    const actions=group('ac-download',toggle,cancel);
+    const warning=hint('Фрагменты этой загрузки на Mac будут удалены. Права доступа у владельца не изменятся. Чтобы получить копию заново, понадобится новое приглашение.');
+    warning.id='ac-cancel-download';
+    for(const control of [keep,remove])control.setAttribute('aria-describedby',warning.id);
+    const question=group('ac-download',warning,keep,remove);
+    question.hidden=true;
+    function confirming(show){
+      question.hidden=!show;actions.hidden=show;
+      (show?keep:cancel).focus();
+    }
+    return {box:group('',actions,question),toggle};
+  }
   function receivingScreen(ctx,room){
     const trial=internet.isInternet(room.server);
     const blob=room.progress?.blobs?room.progress:room.saved?.blobs?room.saved:null;
     const fast=!!(room.blobs||blob);
     if(!ctx.transfer?.progress.isConnected){
       const title=el('h3'),count=el('span'),progress=el('progress','ac-progress'),warning=hint(''),help=notice(''),saved=note('');
-      const channel=el('span');
+      const channel=note('iroh-blobs'),controls=downloadControls(ctx);
       warning.setAttribute('role','alert');
       title.setAttribute('aria-live','polite');
       screen('Подключение проекта',title,note('Владелец подтвердил доступ. После загрузки проект появится в библиотеке.'),
-        item('Получено пакетов',count),item('iroh-blobs',channel),progress,saved,warning,help);
+        item('Получено пакетов',count),channel,progress,saved,controls.box,warning,help);
       if(trial)footer.append(button('Через интернет',()=>settings('internet')));
-      ctx.transfer={title,count,progress,warning,help,saved,channel};
+      ctx.transfer={title,count,progress,warning,help,saved,channel,controls};
     }
     const {title,count,progress,warning,help}=ctx.transfer;
     const {received=0,total=0}=room.transfer||{};
     const packets=total?received+' из '+total:received?String(received):'Ждём первый пакет…';
-    const active=fast&&!room.progress?.blobs?null:room.progress;
-    const paused=!active&&['offline','error'].includes(room.connection);
+    const manual=!!room.download_paused;
+    const active=manual||fast&&!room.progress?.blobs?null:room.progress;
+    const paused=!manual&&!active&&['offline','error'].includes(room.connection);
     const resume=paused&&['network','interrupted','timeout'].includes(room.issue);
     function update(node,text){
       if(node.textContent!==window.atlasLanguage.t(text))node.textContent=text;
       node.hidden=!text;
     }
     const label=active?transferLabel(room):'';
-    update(title,label||(paused?'Передача приостановлена':'Получаем общую копию…'));
+    ctx.transfer.paused=manual;
+    ctx.transfer.controls.box.hidden=room.role==='owner';
+    update(ctx.transfer.controls.toggle,manual?'Возобновить загрузку':'Приостановить');
+    const failure=room.connection==='offline'?'Нет связи':'Ошибка обмена';
+    update(title,label||(manual?'Загрузка на паузе':paused?failure:'Получаем общую копию…'));
     update(count,packets);
-    count.parentElement.hidden=fast||!total&&!!(active||room.saved);
-    ctx.transfer.channel.parentElement.hidden=!fast;
-    if(fast)update(ctx.transfer.channel,blobRoute(blob?.route));
+    count.parentElement.hidden=fast||!total&&!!(manual||paused||active||room.saved);
+    ctx.transfer.channel.hidden=!fast;
     update(ctx.transfer.saved,checkpoint(room));
     progress.setAttribute('aria-label',window.atlasLanguage.t(fast?'Загрузка сжатой копии':'Получено пакетов'));
     progress.hidden=fast?!blob:!total&&!active;
@@ -432,7 +510,8 @@ window.atlasConnect = (() => {
     if(!paused&&status.classList.contains('ac-error'))message();
     update(warning,paused?safeError(room.error||'Нет связи со службой'):'');
     let advice='';
-    if(trial&&room.issue==='disabled')advice='Чтобы продолжить, разрешите связь в разделе «Через интернет».';
+    if(manual)advice='Загрузка продолжится только после возобновления. Вернуться к ней можно через «Входящие».';
+    else if(trial&&room.issue==='disabled')advice='Чтобы продолжить, разрешите связь в разделе «Через интернет».';
     else if(resume)advice=trial?
       'Проверьте, что Атлас открыт на обоих Mac. Когда связь восстановится, передача продолжится автоматически. Новая ссылка не нужна.':
       'Когда связь восстановится, передача продолжится автоматически. Новая ссылка не нужна.';
@@ -464,7 +543,7 @@ window.atlasConnect = (() => {
       footer.insertBefore(ctx.retry,footer.querySelector('.ac-primary'));
     }
     if(ctx.networkSettings?.isConnected)ctx.networkSettings.hidden=room.issue!=='disabled';
-    ctx.retry.hidden=room.can_reconnect!==true;
+    ctx.retry.hidden=!!room.download_paused||room.can_reconnect!==true;
     const label=window.atlasLanguage.t(room.issue==='paused'?'Повторить':'Переподключиться');
     if(ctx.retry.textContent!==label)ctx.retry.textContent=label;
   }
@@ -512,9 +591,10 @@ window.atlasConnect = (() => {
     const result=room.blobResult;
     if(result){
       const t=window.atlasLanguage.t;
-      const summary=[t(owner?'Получено на втором Mac':'Получено')+' · '+blobSize(result.total),t('До сжатия')+' · '+blobSize(result.original)];
-      if(result.resumed)summary.push(t('Сохранено до обрыва')+' · '+blobSize(result.resumed));
-      content.append(item('Первая загрузка','iroh-blobs · '+blobRoute(result.route),summary.join(' · ')));
+      const summary=[t(owner?'Получено на втором Mac':'Получено')+' · '+byteSize(result.total),t('До сжатия')+' · '+byteSize(result.original)];
+      if(result.resumed)summary.push(t('Сохранено до обрыва')+' · '+byteSize(result.resumed));
+      const codec=result.codec==='zstd-v1'?'Zstandard':'zlib';
+      content.append(item('Первая загрузка','iroh-blobs · '+routeLabel(result.route),summary.join(' · ')+' · '+codec));
     }
     const saved=checkpoint(room);
     if(saved)content.append(note(saved));
@@ -543,11 +623,12 @@ window.atlasConnect = (() => {
     try{
       const {room}=await api('state',{board:ctx.board});
       if(!active())return;
+      if(room?.state==='cancelled'){reset();dialog.close();refresh();return;}
       if(!room)throw Error('Нет сведений о соединении с этим проектом.');
       // Обрыв связи не должен сбрасывать сверку слов или заменять кнопку под указателем.
       const live=['receiving','active'].includes(room.state);
       const key=JSON.stringify([room.state,room.role,room.peer_role,room.server,room.pending,room.words,
-        room.blobs,live&&[room.connection,room.issue,room.error,room.transfer,room.progress,room.saved,room.blobResult,
+        room.blobs,room.download_paused,live&&[room.connection,room.issue,room.error,room.transfer,room.progress,room.saved,room.blobResult,
           room.queued,room.peer_name,!!room.presence,window.atlasLanguage.lang]]);
       const focused=document.activeElement;
       if(key!==ctx.roomKey){
@@ -559,6 +640,7 @@ window.atlasConnect = (() => {
         statusScreen(ctx,room);
         ctx.roomKey=key;ctx.warning='';
       }
+      networkStatus(ctx,room);
       reconnectAction(ctx,room);
       const warning=!live&&['offline','error'].includes(room.connection)?room.error||'Повторяем подключение…':'';
       if(warning!==ctx.warning){

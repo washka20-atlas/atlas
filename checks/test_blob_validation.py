@@ -48,8 +48,31 @@ class SnapshotTests(unittest.TestCase):
         ticket=dict(kind='blob-snapshot',id='1'*64,hash='2'*64,digest='3'*64,client='4'*64,
                     key='5'*64,size=123,original=777)
         blob_transfer.check_offer(ticket,False)
+        blob_transfer.check_offer(dict(ticket,codec=transport.ZSTD),False)
+        with self.assertRaises(ValueError):blob_transfer.check_offer(dict(ticket,codec='unsupported'),False)
         for patch in [dict(port=1),dict(path='target'),dict(hash='..'),dict(size=True),dict(size=0),
                       dict(original=transport.MAX_SNAPSHOT+1),dict(size=blob_transfer.MAX_FILE+1)]:
             with self.assertRaises(ValueError):blob_transfer.check_offer(dict(ticket,**patch),False)
         with self.assertRaises(ValueError):blob_transfer.check_offer(ticket,True)
         blob_transfer.check_offer(dict(ticket,port=11111),True)
+
+    def test_long_distance_repetition_and_declared_length(self):
+        import base64
+        import random
+        with tempfile.TemporaryDirectory() as root:
+            path=Path(root)/'snapshot'
+            key=secrets.token_hex(32)
+            resource=base64.b64encode(random.Random(49).randbytes(1<<20)).decode()
+            body=dict(kind='snapshot',resource=[resource]*6)
+            raw=transport._encode(body)
+            with path.open('wb') as file:blob_transfer.write_snapshot(file,raw,key)
+            old=path.stat().st_size
+            with path.open('wb') as file:digest=blob_transfer.write_snapshot(file,raw,key,True)
+            ticket=dict(digest=digest,original=len(raw),key=key,size=path.stat().st_size,codec=transport.ZSTD)
+            self.assertLess(ticket['size'],old//3)
+            self.assertEqual(blob_transfer.read_snapshot(path,ticket),body)
+            for size in (1,len(raw)-1,len(raw)+1,transport.MAX_SNAPSHOT+1):
+                with self.assertRaises(ValueError):
+                    blob_transfer.read_snapshot(path,dict(ticket,original=size))
+            del ticket['codec']
+            with self.assertRaises(ValueError):blob_transfer.read_snapshot(path,ticket)

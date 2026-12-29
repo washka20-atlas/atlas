@@ -33,6 +33,11 @@ async fn spawn(config: &Value) -> Child {
 
 async fn start(config: Value) -> (Child, Value) {
     let mut child = spawn(&config).await;
+    let value = next(&mut child).await;
+    (child, value)
+}
+
+async fn next(child: &mut Child) -> Value {
     let mut line = String::new();
     timeout(
         WAIT,
@@ -41,8 +46,7 @@ async fn start(config: Value) -> (Child, Value) {
     .await
     .unwrap()
     .unwrap();
-    let value = serde_json::from_str(&line).unwrap();
-    (child, value)
+    serde_json::from_str(&line).unwrap()
 }
 
 async fn stop(mut child: Child) {
@@ -52,7 +56,118 @@ async fn stop(mut child: Child) {
         .unwrap()
         .unwrap();
     assert!(result.status.success());
-    assert!(result.stdout.is_empty() && result.stderr.is_empty());
+    assert!(result.stderr.is_empty());
+    for line in String::from_utf8(result.stdout).unwrap().lines() {
+        validate_path(&serde_json::from_str(line).unwrap());
+    }
+}
+
+fn validate_path(event: &Value) {
+    let path = &event["path"];
+    assert_eq!(event.as_object().unwrap().len(), 1);
+    assert_eq!(path.as_object().unwrap().len(), 4);
+    assert!(path["rx_bps"].is_u64() && path["tx_bps"].is_u64());
+    if path["route"] == "unknown" {
+        assert_eq!(
+            *path,
+            json!({"route":"unknown","rtt_ms":null,"rx_bps":0,"tx_bps":0})
+        );
+    } else {
+        assert_eq!(path["route"], "direct");
+        assert!(path["rtt_ms"].is_u64());
+    }
+}
+
+#[tokio::test]
+async fn reports_live_guest_path_and_resets_after_disconnect() {
+    timeout(WAIT, async {
+        let local = TcpListener::bind((LOCAL, 0)).await.unwrap();
+        let (host, info) = start(
+            json!({"mode":"host","secret":"de".repeat(32),"port":local.local_addr().unwrap().port(),
+            "relay":["eu","use"],"portmap":true,"test":true}),
+        )
+        .await;
+        let (mut guest, ready) = start(
+            json!({"mode":"guest","peer":info["id"],"test_port":info["port"],
+            "relay":["ap","use","usw"],"portmap":true,"test":true}),
+        )
+        .await;
+        let mut client = TcpStream::connect((LOCAL, ready["port"].as_u64().unwrap() as u16))
+            .await
+            .unwrap();
+        client.write_all(b"first").await.unwrap();
+        let (mut upstream, _) = local.accept().await.unwrap();
+        let mut hello = [0; 5];
+        upstream.read_exact(&mut hello).await.unwrap();
+        let initial = next(&mut guest).await;
+        validate_path(&initial);
+        assert_eq!(initial["path"]["route"], "direct");
+        assert_eq!(initial["path"]["rx_bps"], 0);
+        assert_eq!(initial["path"]["tx_bps"], 0);
+        let mut data = vec![0; 65536];
+        upstream.write_all(&data).await.unwrap();
+        client.read_exact(&mut data).await.unwrap();
+        client.write_all(&data).await.unwrap();
+        upstream.read_exact(&mut data).await.unwrap();
+        let active = next(&mut guest).await;
+        validate_path(&active);
+        for field in ["tx_bps", "rx_bps"] {
+            assert!(active["path"][field].as_u64().unwrap() > 0);
+        }
+        let result = host.wait_with_output().await.unwrap();
+        assert!(result.status.success() && result.stdout.is_empty() && result.stderr.is_empty());
+        loop {
+            let event = next(&mut guest).await;
+            validate_path(&event);
+            if event["path"]["route"] == "unknown" {
+                break;
+            }
+        }
+        stop(guest).await;
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn net_check_offline_and_no_arbitrary_addresses() {
+    for input in [
+        json!({"test":true}),
+        json!({"test":true,"relay":"eu"}),
+        json!({"test":true,"portmap":true}),
+        json!([true]),
+        json!({}),
+    ] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_atlas-internet"))
+            .arg("net-check")
+            .env_clear()
+            .kill_on_drop(true)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(format!("{input}\n").as_bytes())
+            .await
+            .unwrap();
+        let result = timeout(WAIT, child.wait_with_output())
+            .await
+            .unwrap()
+            .unwrap();
+        if input == json!({"test":true}) {
+            assert!(result.status.success() && result.stderr.is_empty());
+            assert_eq!(
+                serde_json::from_slice::<Value>(&result.stdout).unwrap(),
+                json!({"udp4":false,"udp6":false,"public4":false,"public6":false,"mapping":"unknown","relays":{}})
+            );
+        } else {
+            assert!(!result.status.success() && result.stdout.is_empty());
+        }
+    }
 }
 
 #[tokio::test]
@@ -175,6 +290,8 @@ async fn invalid_settings_do_not_leak_secrets_or_open_a_listener() {
         json!({"mode":"host","secret":secret,"port":1234,"target":"example.invalid","test":true}),
         json!({"mode":"host","secret":secret,"port":1234,"relay":"https://example.invalid","test":true}),
         json!({"mode":"host","secret":secret,"port":1234,"relay":{"eu":null},"test":true}),
+        json!({"mode":"host","secret":secret,"port":1234,"relay":["eu","auto"],"test":true}),
+        json!({"mode":"host","secret":secret,"port":1234,"portmap":1,"test":true}),
         json!({"mode":"guest","peer":"short","test":true,"test_port":1234}),
         json!({"mode":"guest","peer":iroh::SecretKey::generate().public().to_string(),"test":true,"test_port":1234,"relay":null}),
         json!({"mode":"guest","peer":iroh::SecretKey::generate().public().to_string(),"test":true}),

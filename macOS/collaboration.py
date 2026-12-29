@@ -4,6 +4,7 @@ import re
 import threading
 import time
 
+import download_control
 import projects
 import live_activity
 import team_settings
@@ -130,7 +131,15 @@ class Team:
         result['queued']=info['queued'] if 'queued' in info else db.execute(
             'SELECT count(*) FROM team_outbox WHERE board=?',(board,)).fetchone()[0]
         result['connection'],result['error'],issue=self.sync.connection(board)
-        if info['server'].startswith('iroh://') and not self.sync.internet.enabled:
+        if info['server'].startswith('iroh://'):
+            result['network']=self.sync.network.summary(info)
+        if info['state']=='receiving':
+            result['download_paused']=info['stage']==download_control.PAUSED
+        if result.get('download_paused') or info['state']=='cancelled':
+            result.update(connection='waiting',error='')
+            issue=''
+            if saved:=self.sync.saved(board,db):result['saved']=saved
+        elif info['server'].startswith('iroh://') and not self.sync.internet.enabled:
             result.update(connection='offline',error='Пробный обмен через интернет выключен на этом Mac.')
             issue='disabled'
         elif progress:=self.sync.transferring(board):
@@ -216,11 +225,12 @@ class Team:
                                  FROM team_rooms r"""):
             board=row['board']
             shared.add(board)
-            if row['state'] in ('revoked','denied') or self.sync.trashed(db,board):continue
+            if row['state'] in ('revoked','denied','cancelled') or self.sync.trashed(db,board):continue
             info=self.room_info(db,board,dict(row))
             rooms.append(dict(info,board=board))
             if info['pending'] or info['state'] in ('pending','receiving'):
                 title=('Подтвердите новый Mac' if info['pending'] else
+                       'Загрузка на паузе' if info.get('download_paused') else
                        'Получаем общую копию…' if info['state']=='receiving' else 'Ждём подтверждения')
                 source='Через интернет' if info['server'].startswith('iroh://') else info['server']
                 inbox.append(dict(board=board,title=title,source=labels.get(board) or source,
@@ -650,7 +660,7 @@ class Team:
         action=args.get('action')
         require(isinstance(action,str),'Нужна команда.')
         if action.startswith('debug_'):return self.store.debug.command(args)
-        if action in ('relay_status','relay_scan','relay_select'):return self.sync.internet.gateways.command(args)
+        if action in ('relay_status','relay_scan','relay_select','relay_portmap'):return self.sync.internet.gateways.command(args)
         if action=='setup_plan':return self.setup.plan(args)
         if action in team_settings.ACTIONS:return team_settings.handle(self,action,args)
         if action=='watch':return self.store.wait(args.get('rev'),args.get('board'),args.get('pointer',0))
@@ -664,6 +674,7 @@ class Team:
             self.sync.direct=None
             return {'ok':True}
         if action=='server_check':return self.sync.server_check(args['url'])
+        if action in download_control.ACTIONS:return self.sync.downloads.change(action,args)
         if action=='share':return self.sync.share(args)
         if action=='peek':
             item=transport.parse_invite(args['link'])

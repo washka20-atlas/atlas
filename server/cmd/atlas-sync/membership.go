@@ -181,12 +181,16 @@ func (c *operation) status() error {
 	if c.state.Pending != "" {
 		pendingRoleName = c.state.InviteRole
 	}
-	c.result = map[string]any{
+	result := map[string]any{
 		"role": c.permission, "owner": c.owner, "epoch": c.state.Epoch,
 		"member": c.state.Member, "member_role": c.state.MemberRole,
 		"pending": c.state.Pending, "pending_role": pendingRoleName,
 		"start": start, "latest": c.bucket.Bucket(eventsBucket).Sequence(),
 	}
+	if c.permission == ownerRole && c.state.Pending != "" && c.state.PendingZstd {
+		result["pending_zstd"] = true
+	}
+	c.result = result
 	return nil
 }
 
@@ -197,13 +201,17 @@ func (c *operation) join(tx *bolt.Tx) error {
 	}
 	c.result = map[string]string{"owner": c.owner, "role": p.InviteRole}
 	if p.Pending != "" {
-		if p.Pending == c.device && p.PendingHash == c.hash {
+		if p.Pending != c.device || p.PendingHash != c.hash {
+			return forbidden
+		}
+		// A client may retry the same invitation after a version change.
+		if p.PendingZstd == c.zstd {
 			return nil
 		}
-		return forbidden
 	}
 	p.Pending = c.device
 	p.PendingHash = c.hash
+	p.PendingZstd = c.zstd
 	c.notice.Kind = "changed"
 	return saveProject(c.bucket, *p)
 }
@@ -237,7 +245,7 @@ func (c *operation) membership(tx *bolt.Tx) error {
 		if p.Member == c.device {
 			return nil
 		}
-		if p.Pending != c.device || p.Member != "" {
+		if p.Pending != c.device || p.Member != "" || (c.zstd && !p.PendingZstd) {
 			return conflict
 		}
 		if err := register(tx, p.Pending, p.PendingHash); err != nil {

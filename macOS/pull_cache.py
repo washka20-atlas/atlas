@@ -1,6 +1,7 @@
 """A bounded checkpoint of the encrypted body, before signature verification."""
 import hashlib
 import re
+import socket
 import time
 
 import transport
@@ -39,6 +40,8 @@ def saved(board,db):
 class Download:
     def __init__(self,store,db,info):
         self.store=store
+        self.stopped=False
+        self.sock=None
         self.board,self.project,self.epoch,self.after=(info[k] for k in ('board','project','epoch','cursor'))
         self.key=''
         self.raw=bytearray()
@@ -56,6 +59,16 @@ class Download:
                 self.key,self.latest,self.total=key,latest,total
                 self.raw.extend(body)
                 self.offset=len(body)
+
+    def attach(self,sock):
+        self.sock=sock
+        if self.stopped:self.interrupt()
+
+    def interrupt(self):
+        self.stopped=True
+        if self.sock is not None:
+            try:self.sock.shutdown(socket.SHUT_RDWR)
+            except OSError:pass
 
     def request(self):
         return f'{self.key} {self.offset}' if self.offset else '1'
@@ -96,6 +109,7 @@ class Download:
             raise transport.RelayError('protocol')
         self.key,self.total,self.latest=key,total,latest
         while len(self.raw)<total:
+            if self.stopped:raise transport.RelayError('interrupted')
             block=response.read1(min(transport.TRANSFER_BLOCK,total-len(self.raw)))
             if not block:raise transport.RelayError('interrupted')
             if not re.fullmatch(rb'[A-Za-z0-9+/=]+',block):

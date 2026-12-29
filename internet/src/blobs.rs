@@ -10,7 +10,7 @@ use bao_tree::{
 };
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey,
-    endpoint::{Connection, NetReportConfig, PortmapperConfig, QuicTransportConfig, presets},
+    endpoint::{Connection, NetReportConfig, QuicTransportConfig, presets},
 };
 use iroh_blobs::{
     ALPN, Hash,
@@ -38,7 +38,7 @@ use tokio::{
     time::timeout,
 };
 
-use super::{LOCAL, SETUP, config, hex_key, relay};
+use super::{LOCAL, SETUP, config, hex_key, network, portmapper, relay};
 
 const MAX: u64 = 132 * 1024 * 1024;
 const WINDOW: u32 = 2 * 1024 * 1024;
@@ -54,6 +54,8 @@ struct Offer {
     #[serde(deserialize_with = "hex_key")]
     client: SecretKey,
     relay: relay::Choice,
+    #[serde(default)]
+    portmap: bool,
     test: bool,
     test_port: Option<NonZeroU16>,
 }
@@ -70,6 +72,8 @@ struct Fetch {
     hash: Hash,
     size: u64,
     relay: relay::Choice,
+    #[serde(default)]
+    portmap: bool,
     test: bool,
     test_port: Option<NonZeroU16>,
 }
@@ -130,6 +134,7 @@ async fn endpoint(
     test: bool,
     serve: bool,
     port: Option<NonZeroU16>,
+    portmap: bool,
 ) -> Result<Endpoint> {
     let mut builder = if test {
         Endpoint::builder(presets::Minimal)
@@ -151,7 +156,7 @@ async fn endpoint(
         .build();
     let node = builder
         .secret_key(secret)
-        .portmapper_config(PortmapperConfig::Disabled)
+        .portmapper_config(portmapper(test, portmap))
         .transport_config(transport)
         .bind()
         .await?;
@@ -277,7 +282,7 @@ async fn offer(input: Offer, publish: bool) -> Result<()> {
         let _ = tx.send(());
     });
     let node = tokio::select! {
-        result = timeout(SETUP, endpoint(input.secret, input.relay, input.test, true, input.test_port)) => result??,
+        result = timeout(SETUP, endpoint(input.secret, input.relay, input.test, true, input.test_port,input.portmap)) => result??,
         _ = &mut eof => return Ok(()),
     };
     if input.test {
@@ -292,12 +297,9 @@ async fn offer(input: Offer, publish: bool) -> Result<()> {
     Ok(())
 }
 
-fn route(conn: &Connection) -> &'static str {
-    match conn.paths().iter().find(|p| p.is_selected()) {
-        Some(p) if p.is_ip() => "direct",
-        Some(p) if p.is_relay() => "relay",
-        _ => "unknown",
-    }
+fn progress(conn: &Connection, offset: u64) -> Result<()> {
+    let (route, rtt) = network::selected(conn);
+    event(json!({"bytes":offset,"route":route,"rtt_ms":rtt}))
 }
 
 async fn receive(
@@ -318,7 +320,7 @@ async fn receive(
     if total != size {
         return Err("unexpected size".into());
     }
-    event(json!({"bytes":offset,"route":route(conn)}))?;
+    progress(conn, offset)?;
     let mut reported = offset;
     let mut last_report = Instant::now();
     loop {
@@ -334,7 +336,7 @@ async fn receive(
                     if offset - reported >= 256 * 1024
                         || last_report.elapsed() >= Duration::from_secs(1)
                     {
-                        event(json!({"bytes":offset,"route":route(conn)}))?;
+                        progress(conn, offset)?;
                         reported = offset;
                         last_report = Instant::now();
                     }
@@ -376,7 +378,7 @@ async fn fetch(input: Fetch) -> Result<()> {
     if len > size {
         return Err("oversize partial".into());
     }
-    let mut path = "unknown";
+    let mut path = ("unknown", None);
     if len < size {
         let offset = len / BLOCK * BLOCK;
         file.set_len(offset)?;
@@ -387,13 +389,20 @@ async fn fetch(input: Fetch) -> Result<()> {
         }
         let node = timeout(
             SETUP,
-            endpoint(input.client, input.relay, input.test, false, None),
+            endpoint(
+                input.client,
+                input.relay,
+                input.test,
+                false,
+                None,
+                input.portmap,
+            ),
         )
         .await??;
         let conn = timeout(SETUP, node.connect(addr, ALPN)).await??;
         // The parent applies an idle deadline to progress, not the whole transfer.
         receive(&conn, &mut file, input.hash, size, offset).await?;
-        path = route(&conn);
+        path = network::selected(&conn);
         let _ = timeout(Duration::from_secs(2), node.close()).await;
     }
     file.rewind()?;
@@ -409,7 +418,7 @@ async fn fetch(input: Fetch) -> Result<()> {
         return Err("partial file replaced".into());
     }
     fs::renameat_with(&dir, &part, &dir, name, RenameFlags::NOREPLACE)?;
-    event(json!({"done":true,"bytes":size,"route":path}))
+    event(json!({"done":true,"bytes":size,"route":path.0,"rtt_ms":path.1}))
 }
 
 pub async fn run(name: &str) -> Result<()> {

@@ -6,7 +6,8 @@ rust-version = "1.91"
 publish = false
 
 [dependencies]
-iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring-ml-kem"] }
+iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring-ml-kem", "portmapper", "unstable-net-report"] }
+futures-util = { version = "0.3", default-features = false }
 iroh-blobs = { version = "=0.105.0", default-features = false }
 bao-tree = { version = "0.17", default-features = false, features = ["tokio_fsm"] }
 rustix = { version = "1", features = ["fs"] }

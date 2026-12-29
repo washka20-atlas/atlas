@@ -238,7 +238,14 @@ func (s *relay) post(w http.ResponseWriter, r *http.Request, in request) {
 		}
 		in.record = values[0]
 	}
+	if in.action == "join" || in.action == "accept" {
+		values := r.Header.Values("X-Atlas-Blob-Codecs")
+		in.zstd = len(values) == 1 && values[0] == "zstd-v1"
+	}
 	value, err := s.execute(in)
+	if in.action == "status" && err == nil {
+		w.Header().Set("X-Atlas-Path-Reports", "1")
+	}
 	respond(w, value, err)
 }
 

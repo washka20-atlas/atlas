@@ -29,11 +29,11 @@ impl Fixture {
     }
     fn offer(&self) -> Value {
         json!({"path":self.0.join("snapshot"),"secret":"cd".repeat(32),
-            "client":"ab".repeat(32),"test":true,"relay":"auto"})
+            "client":"ab".repeat(32),"test":true,"portmap":true,"relay":["eu","use"]})
     }
     fn fetch(&self, ready: &Value, size: usize) -> Value {
         json!({"path":self.0.join("output"),"peer":ready["id"],"client":"ab".repeat(32),
-           "hash":ready["hash"],"test_port":ready["port"],"test":true,"relay":"eu","size":size})
+           "hash":ready["hash"],"test_port":ready["port"],"test":true,"portmap":true,"relay":["eu","ap"],"size":size})
     }
 }
 impl Drop for Fixture {
@@ -120,7 +120,12 @@ async fn kill_restart_and_resume_real_transfer() {
     assert_eq!(ready, json!({"id":id,"hash":hash,"port":port}));
     let fetch = fixture.fetch(&ready, data.len());
     let mut child = start("fetch", &fetch).await;
-    assert_eq!(next(&mut child).await, json!({"bytes":0,"route":"direct"}));
+    let first = next(&mut child).await;
+    assert!(first["rtt_ms"].is_u64());
+    assert_eq!(
+        first,
+        json!({"bytes":0,"route":"direct","rtt_ms":first["rtt_ms"]})
+    );
     assert!(next(&mut child).await["bytes"].as_u64().unwrap() > 0);
     child.kill().await.unwrap();
     let partial = fixture.0.join(format!(".{hash}.part"));
@@ -131,8 +136,9 @@ async fn kill_restart_and_resume_real_transfer() {
     let events = finish(start("fetch", &fetch).await, true).await;
     assert_eq!(
         events[0],
-        json!({"bytes":length/16384*16384,"route":"direct"})
+        json!({"bytes":length/16384*16384,"route":"direct","rtt_ms":events[0]["rtt_ms"]})
     );
+    assert!(events.iter().all(|e| e["rtt_ms"].is_u64()));
     assert!(
         events
             .windows(2)
@@ -140,7 +146,7 @@ async fn kill_restart_and_resume_real_transfer() {
     );
     assert_eq!(
         *events.last().unwrap(),
-        json!({"done":true,"bytes":data.len(),"route":"direct"})
+        json!({"done":true,"bytes":data.len(),"route":"direct","rtt_ms":events.last().unwrap()["rtt_ms"]})
     );
     assert_eq!(fs::read(dest).unwrap(), data);
     assert!(!partial.exists());
@@ -167,6 +173,7 @@ async fn only_the_authorized_client_and_exact_snapshot_are_accepted() {
         ("size", json!(0)),
         ("size", json!(132 * 1024 * 1024 + 1)),
         ("test", json!(false)),
+        ("portmap", json!("yes")),
         ("test_port", Value::Null),
         ("relay", json!("custom")),
         ("addr", json!("127.0.0.1")),

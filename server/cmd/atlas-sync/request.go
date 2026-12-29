@@ -53,6 +53,7 @@ type request struct {
 	op, body, target, lease             string
 	epoch, after                        uint64
 	record                              string
+	zstd                                bool
 }
 
 var requiredFields = map[string]string{

@@ -43,8 +43,19 @@ window.atlasDiagnosticViews = (() => {
     return request;
   }
 
+  function natSummary(value,node){
+    const summary=node('span');
+    if(!value){summary.textContent='Данных пока нет';return summary;}
+    const versions=(v4,v6)=>v4&&v6?'IPv4 + IPv6':v4?'IPv4':v6?'IPv6':'Нет данных';
+    const mapping=value.mapping==='stable'?'Стабильный':value.mapping==='varies'?'Меняется':'Нет данных';
+    summary.append('UDP ',node('span','',versions(value.udp4,value.udp6)),' · ',
+      node('span','','Внешний адрес'),' ',node('span','',versions(value.public4,value.public6)),' · ',
+      node('span','','Порт NAT'),' — ',node('span','',mapping));
+    return summary;
+  }
+
   function relays(ui){
-    const {node,group,form,button,title,note,execute}=ui;
+    const {node,group,form,button,title,note,execute,question,row,toggle}=ui;
     const section=node('section','ap-relays'),error=note(''),checked=node('small','','Загрузка…');
     const controls=new Map(),table=node('table'),summary=group('ap-relay-status');
     table.setAttribute('aria-label','Шлюзы iroh');
@@ -62,20 +73,40 @@ window.atlasDiagnosticViews = (() => {
     });
     scan.setAttribute('aria-disabled','true');
     const head=table.createTHead().insertRow();
-    for(const text of ['Шлюз','Пинг','Потери пакетов','HTTPS'])head.append(node('th','',text));
+    for(const text of ['Шлюз','UDP','Пинг','Потери','HTTPS'])head.append(node('th','',text));
     const rows=table.createTBody();
     for(const [id,label] of Object.entries(regions)){
       const row=rows.insertRow(),region=node('th');
       region.scope='row';region.append(option(id,label));row.append(region);
-      for(let i=0;i<3;i++)row.insertCell().textContent='—';
+      for(let i=0;i<4;i++)row.insertCell().textContent='—';
     }
     const auto=group('ap-relay-auto',option('auto','Автоматически'),
-      node('small','','Атлас сравнивает пинг и потери пакетов у доступных по HTTPS шлюзов. Если пинг недоступен, учитывает время ответа HTTPS.'));
-    section.append(group('ap-list-heading',title('Шлюзы iroh'),checked,scan),auto,summary,table,
-      node('small','','Это связь вашего Mac со шлюзом. Данные могут идти к другому участнику напрямую.'),error);
+      node('small','','Атлас может использовать несколько шлюзов. Учитывает ответы UDP и HTTPS, пинг и потери пакетов. Вручную можно выбрать один шлюз.'));
+    const warning=note('Шлюз не ответил по UDP. Передача через HTTPS может работать. Попробуйте автоматический выбор.');
+    const nat=node('small'),portmap=toggle(false),pending=note('Изменение вступит в силу после перезапуска Атласа.');
+    warning.classList.add('ap-udp-warning');
+    warning.hidden=pending.hidden=portmap.disabled=true;
+    portmap.dataset.instant='';
+    portmap.onchange=()=>{
+      const enabled=portmap.checked;
+      portmap.checked=!enabled;
+      const apply=()=>request('relay_portmap',{enabled,consent:true});
+      if(!enabled)return execute(apply);
+      question('После перезапуска Атлас попросит роутер открыть UDP-порт для входящих соединений из интернета. Это зависит от настроек роутера и не гарантирует прямую связь.',
+        'Разрешить проброс порта',apply,'ap-primary');
+    };
+    section.append(group('ap-list-heading',title('Шлюзы iroh'),checked,scan),auto,summary,warning,table,
+      node('small','','Это связь вашего Mac со шлюзом. Данные могут идти к другому участнику напрямую.'),
+      row('Сеть этого Mac',nat),row('Автопроброс UDP-порта',portmap,
+        'Позволяет Атласу запросить открытие порта на роутере. Применяется после перезапуска приложения.'),pending,error);
     form.append(section);
     const request=watch(ui,'relay_status',state=>{
       renderRelays(state,ui,{scan,checked,summary,rows,controls});
+      nat.replaceChildren(natSummary(state.nat,node));
+      portmap.disabled=!state.enabled;
+      portmap.checked=!!state.portmap;
+      pending.hidden=!state.portmap_pending;
+      warning.hidden=!state.enabled||!state.measured||state.choice==='auto'||state.relays.find(r=>r.id===state.choice)?.udp!=null;
     },error);
   }
 
@@ -90,13 +121,14 @@ window.atlasDiagnosticViews = (() => {
     checked.replaceChildren(checking?'Проверяем шлюзы…':measured?date(measured):'Замеров пока нет');
     Object.keys(regions).forEach((id,index)=>{
       const relay=relays.find(item=>item.id===id);
-      const [,ping,loss,https]=rows.rows[index].cells;
+      const [,udp,ping,loss,https]=rows.rows[index].cells;
+      udp.textContent=duration(relay?.udp);
       ping.textContent=duration(relay?.ping);
       loss.textContent=Number.isSafeInteger(relay?.loss)?relay.loss+'%':'—';
       https.textContent=measured&&relay?.https==null?'Нет ответа':duration(relay?.https);
     });
     const requested=node('span','','Шлюз выбирает iroh');
-    if(Object.hasOwn(regions,target))requested.replaceChildren('Запрошен',' · ',node('strong','',regions[target]));
+    if(Object.hasOwn(regions,target))requested.replaceChildren(choice==='auto'?'Лучший по замерам':'Запрошен',' · ',node('strong','',regions[target]));
     const current=node('span','','Подключение пока не подтверждено');
     const connected=Object.keys(regions).filter(id=>active.includes(id));
     if(connected.length){
@@ -270,5 +302,5 @@ window.atlasDiagnosticViews = (() => {
     return controls;
   }
 
-  return {relays,journal};
+  return {relays,journal,natSummary};
 })();

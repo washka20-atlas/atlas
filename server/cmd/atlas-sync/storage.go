@@ -42,6 +42,7 @@ type project struct {
 	Until       int64
 	Pending     string
 	PendingHash string
+	PendingZstd bool `json:",omitempty"`
 	Leases      map[string]reservation
 }
 
@@ -51,6 +52,7 @@ func (p *project) clearInvite() {
 	p.Until = 0
 	p.Pending = ""
 	p.PendingHash = ""
+	p.PendingZstd = false
 }
 
 func (p *project) revoke() {

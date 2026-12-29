@@ -30,6 +30,7 @@ MAX_BODY = 4 << 20
 MAX_JSON = MAX_BODY + (8 << 10)
 MAX_EVENT = 64 << 20
 MAX_SNAPSHOT = 128 << 20
+ZSTD = 'zstd-v1'
 MAX_PRESENCE = 4 << 10
 PRESENCE_SECONDS = 15
 TIMEOUT = 10
@@ -229,10 +230,14 @@ def pack_presence(seed, peer, project, epoch, payload: dict) -> str:
     return body
 
 
+class ExpiredPresence(ValueError):
+    pass
+
+
 def unpack_presence(seed, peer, project, epoch, body: str) -> dict:
     raw = _open(seed, peer, project, epoch, None, peer, body)
     if len(raw) <= STAMP.size or abs(time.time() - STAMP.unpack_from(raw)[0]) > PRESENCE_SECONDS:
-        raise ValueError("Устаревшее присутствие.")
+        raise ExpiredPresence("Устаревшее присутствие.")
     return _object(raw[STAMP.size:])
 
 
@@ -506,6 +511,7 @@ class Relay:
             raise RelayError('invalid_url')
         # Existing streams and lease renewals keep their route until their last user exits.
         self.guest = guest
+        self.path_reports = False
         self._timeout = INTERNET_TIMEOUT if guest is not None else TIMEOUT
         self._port = forward_port or self._target.port
         self._channel = threading.local()
@@ -528,7 +534,7 @@ class Relay:
             finally:
                 del self._channel.session
 
-    def call(self, action: str, *, progress=None, download=None, **kwargs) -> dict:
+    def call(self, action: str, *, progress=None, download=None, require_zstd=False, **kwargs) -> dict:
         try:
             _check_request(action, kwargs)
         except RelayError:
@@ -542,6 +548,8 @@ class Relay:
         client = session or self._connection()
         client.set_debuglevel(0)
         headers = {**self._auth, "Host": self._target.netloc, "Content-Type": "application/json"}
+        if (action == 'join' and self.guest is not None) or (action == 'accept' and require_zstd):
+            headers['X-Atlas-Blob-Codecs'] = ZSTD
         try:
             if download is not None:
                 if action != "pull" or (kwargs["project"], kwargs["after"]) != (download.project, download.after):
@@ -551,6 +559,8 @@ class Relay:
                 headers["Content-Length"] = str(len(body))
                 body = _blocks(body, progress)
             client.request("POST", "/v1/" + action, body, headers)
+            if download is not None and hasattr(download, 'attach'):
+                download.attach(client.sock)
             with client.getresponse() as response:
                 if download is not None and response.status == 200 and response.getheader("X-Atlas-Record") is not None:
                     data = download.read(response, progress)
@@ -560,6 +570,8 @@ class Relay:
                         download.reset()
                     data = _response(response, progress if action == "pull" else None)
                 _check_result(action, data, kwargs.get("after", 0))
+                if action == 'status' and self.guest is not None:
+                    self.path_reports = response.getheader('X-Atlas-Path-Reports') == '1'
                 return data
         except (OSError, http.client.HTTPException, ValueError) as exc:
             error = _failure(exc)

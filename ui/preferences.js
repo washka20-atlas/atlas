@@ -23,7 +23,7 @@ window.atlasPreferences = (() => {
     access:'Права помощника, доступ, ответы, файлы, внешняя модель, варианты, правки',
     limits:'Вложения, экраны, срок ожидания, запуски',
     diagnostics:'Режим отладки, отладка, журнал, логи, ошибки, отчёт, GitHub',
-    internet:'iroh, шлюзы, пинг, потери пакетов, HTTPS', servers:'Свой сервер, Linux, Docker, код владельца',
+    internet:'iroh, шлюзы, пинг, потери пакетов, HTTPS, UDP, NAT, автопроброс порта', servers:'Свой сервер, Linux, Docker, код владельца',
     direct:'Частная сеть, порт', devices:'Пригласить коллегу, отозвать доступ',
     decisions:'Утверждение, согласование, разработка', auto:'Автоответы в обсуждении, диалоги',
     repository:'Папка проекта, исходники, MCP, CLI'
@@ -868,6 +868,16 @@ window.atlasPreferences = (() => {
     if(state.enabled)diagnosticView('relays');
     else form.append(internetNotice());
     form.append(title('На этом Mac'),row('Пробная связь',node('span','',state.enabled?'Разрешена':'Выключена')));
+    if(!state.enabled&&state.portmap){
+      const port=toggle(true);
+      port.dataset.instant='';
+      port.onchange=()=>{
+        port.checked=true;
+        execute(()=>save('relay_portmap',{enabled:false}));
+      };
+      form.append(row('Автопроброс UDP-порта',port,
+        'Позволяет Атласу запросить открытие порта на роутере. Применяется после перезапуска приложения.'));
+    }
     if(state.url)form.append(row('Свой канал',literal(node('span','',ownerId(state.url))),state.running?'Канал запущен':'Канал остановлен'));
     if(guests.length){
       form.append(title('Каналы по приглашению'));

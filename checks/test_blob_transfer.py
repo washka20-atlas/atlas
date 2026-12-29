@@ -176,6 +176,7 @@ class BlobTransfer(unittest.TestCase):
         self.assertTrue(room['blobs'])
         self.assertNotIn('saved', room)
         result = room['blobResult']
+        self.assertEqual(result['codec'],'zstd-v1')
         self.assertEqual(result['total'], total)
         self.assertGreaterEqual(result['original'], 70 << 20)
         self.assertLess(result['total'], result['original'])
@@ -185,7 +186,7 @@ class BlobTransfer(unittest.TestCase):
         print('PASS 70 MiB, snapshot={original} wire={total} resumed={resumed} route={route}'.format(**result))
         confirmed = eventually(lambda: self.owner.call('state', board=self.board, before=1)['room']
                                .get('blobResult'), bool)
-        for field in ('total', 'original', 'route', 'resumed'):
+        for field in ('total', 'original', 'route', 'resumed', 'codec'):
             self.assertEqual(confirmed[field], result[field], field)
         self.assertFalse(part.exists())
         copy = self.guest.api('items?id='+self.board)

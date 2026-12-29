@@ -36,10 +36,12 @@ async function relays(page,host){
   assert.equal(await panel.getByRole('radio').count(),5);
   assert.ok(await radio('Автоматически').isChecked());
   const cells=name=>panel.getByRole('row').filter({hasText:name}).getByRole('cell').allTextContents();
-  assert.deepEqual(await cells('Европа'),['62 мс','0%','180 мс']);
-  assert.deepEqual(await cells('Восток США'),['125 мс','20%','360 мс']);
-  assert.deepEqual(await cells('Запад США'),['—','—','180 мс']);
-  assert.deepEqual(await cells('Азия и Океания'),['—','—','Нет ответа']);
+  assert.deepEqual(await cells('Европа'),['—','62 мс','0%','180 мс']);
+  assert.deepEqual(await cells('Восток США'),['168 мс','125 мс','20%','360 мс']);
+  assert.deepEqual(await cells('Запад США'),['245 мс','—','—','180 мс']);
+  assert.deepEqual(await cells('Азия и Океания'),['—','—','—','Нет ответа']);
+  await panel.getByText('Лучший по замерам · Восток США').waitFor();
+  await panel.getByText('Стабильный',{exact:true}).waitFor();
   await panel.getByText('Подключение пока не подтверждено').waitFor();
   await shot(page,'relays');
   const scan=button(panel,'Проверить сейчас');
@@ -50,21 +52,25 @@ async function relays(page,host){
     const api=window.atlasHost.api;
     window.atlasHost.api=async(route,args,signal)=>{
       const state=await api(route,args,signal);
-      if(route==='team'&&args?.action?.startsWith('relay_'))state.active=['eu'];
+      if(route==='team'&&args?.action?.startsWith('relay_'))state.active=state.choice==='auto'?['eu','use']:['eu'];
       return state;
     };
   });
+  await radio('Европа').check();
+  const warning=panel.getByText(/Шлюз не ответил по UDP/);
+  await warning.waitFor();
   const west=radio('Запад США');
   await west.focus();
   await west.press('Space');
   await panel.getByText('Запрошен · Запад США').waitFor();
   await panel.getByText('Подключено · Европа').waitFor();
+  assert.ok(await warning.isHidden());
   assert.equal((await host.team('relay_status')).choice,'usw');
   assert.ok(await west.evaluate(n=>document.activeElement===n));
   await narrow(page,'relays');
   await language(page,'en');
   await button(panel,'Check now').waitFor();
-  assert.equal((await cells('US West'))[2],'180 ms');
+  assert.equal((await cells('US West'))[3],'180 ms');
   assert.doesNotMatch(await panel.innerText(),/[А-Яа-яЁё]/);
   await shot(page,'relays-en');
   await language(page,'ru');
@@ -74,8 +80,28 @@ async function relays(page,host){
   await panel.getByText('Запрошен · Запад США').waitFor();
   assert.ok(await west.isChecked());
   await radio('Автоматически').check();
-  await panel.getByText('Запрошен · Европа').waitFor();
+  await panel.getByText('Лучший по замерам · Восток США').waitFor();
+  await panel.getByText('Подключено · Европа · Восток США').waitFor();
   assert.equal((await host.team('relay_status')).choice,'auto');
+  const port=panel.getByRole('switch',{name:'Автопроброс UDP-порта'});
+  assert.equal(await port.isChecked(),false);
+  await port.click();
+  await panel.getByText(/открыть UDP-порт для входящих соединений/).waitFor();
+  await button(panel,'Отмена').click();
+  assert.equal(await port.isChecked(),false);
+  assert.equal((await host.team('relay_status')).portmap,false);
+  await port.click();
+  await button(panel,'Разрешить проброс порта').click();
+  await panel.locator('form:not([inert])').waitFor();
+  assert.ok(await port.isChecked());
+  assert.equal((await host.team('relay_status')).portmap,true);
+  const pending=panel.getByText('Изменение вступит в силу после перезапуска Атласа.');
+  await pending.waitFor();
+  await shot(page,'portmap');
+  await port.click();
+  await panel.locator('form:not([inert])').waitFor();
+  assert.equal((await host.team('relay_status')).portmap,false);
+  assert.ok(await pending.isHidden());
 }
 
 async function journal(page,host){
@@ -205,11 +231,27 @@ async function withoutSettings(page){
     await journal(page,host);
     if(process.env.ATLAS_INTERNET_BINARY){
       assert.ok(commands.includes('relay_scan'));
+      await host.team('relay_portmap',{enabled:true,consent:true});
       await host.team('internet_stop');
+      await page.goto('about:blank');
+      await host.stop();
+      host=await client(temp);
+      await page.goto(host.origin+'/library.html');
       await button(page,'Настройки').click();
       await nav(page,'Через интернет');
       await modal(page).getByText('Выключена').waitFor();
       assert.ok(await button(modal(page),'Проверить сейчас').isHidden());
+      const port=modal(page).getByRole('switch',{name:'Автопроброс UDP-порта'});
+      await port.waitFor();
+      assert.ok(await port.isChecked());
+      await shot(page,'offline-portmap');
+      await port.click();
+      await port.waitFor({state:'hidden'});
+      const {internet}=await host.team('settings');
+      assert.equal(internet.enabled,false);
+      assert.equal(internet.portmap,false);
+      assert.ok(commands.slice(previous).includes('relay_portmap'));
+      assert.ok(!commands.slice(previous).some(action=>['relay_scan','internet_start'].includes(action)));
       await page.keyboard.press('Escape');
       await modal(page).waitFor({state:'hidden'});
     }
