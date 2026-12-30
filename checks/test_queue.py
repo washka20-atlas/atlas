@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'macOS'))
+import collaboration
 from collaboration import Team
 from team_jobs import Jobs
 from team_store import by_event, local, packed, save_local, store_event, uid
@@ -41,17 +42,15 @@ class Queue(unittest.TestCase):
         return self.team.command(dict(action=action, **args))
 
     def test_project_headers_refresh_only_changed_documents(self):
-        with self.store.db() as db:
-            reads = []
-            db.set_trace_callback(lambda sql: reads.append(sql) if 'json_extract' in sql else None)
+        with self.store.db() as db, patch.object(collaboration, 'item_header', wraps=collaboration.item_header) as read:
             self.assertEqual(self.team.projects(db)[0]['title'], 'Заказ')
-            self.assertEqual(len(reads), 1)
+            self.assertEqual(read.call_count, 1)
             variants.write(db, 'library-meta', 'local', {'title':'Другое имя'})
             self.assertEqual(self.team.projects(db)[0]['title'], 'Другое имя')
-            self.assertEqual(len(reads), 1)
+            self.assertEqual(read.call_count, 1)
             variants.write(db, 'items', 'local', {'kind':'artifact', 'title':'Файл'})
             self.assertEqual(self.team.projects(db), [])
-            self.assertEqual(len(reads), 2)
+            self.assertEqual(read.call_count, 2)
 
     def test_ballots_reuse_only_versions_until_shared_css_changes(self):
         with self.store.db() as db:
