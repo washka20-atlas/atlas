@@ -1,16 +1,12 @@
 {
-  "version": "0.5.1",
-  "build": 21,
+  "version": "0.5.2",
+  "build": 22,
   "en": [
-    "Choose Create board or Open HTML. Atlas downloads the plugins and shared files required for that action from GitHub.",
-    "Turn off or remove plugins and keep your documents on this Mac. When upgrading from 0.5.0, you can download the files needed by your previous plugins.",
-    "Mention an assistant on a screen and choose Reply or Create variant. More offers other actions.",
-    "Undo a rename, move to Trash or plugin switch."
+    "Atlas reads only the document details and files needed for library previews and screen decisions.",
+    "On large boards, switching screens and returning to the canvas redraws fewer links. The links remain clickable."
   ],
   "ru": [
-    "Нажмите «Создать доску» или «Открыть HTML». Атлас скачает с GitHub только нужные для этой задачи плагины и общие файлы.",
-    "Плагины можно выключить или удалить. Документы останутся на этом Mac. При обновлении с 0.5.0 Атлас предложит скачать файлы для прежнего набора плагинов.",
-    "Упомяните помощника в комментарии к экрану и выберите «Ответить» или «Сделать вариант». Остальные действия доступны в меню «Ещё».",
-    "В библиотеке можно отменить переименование и перемещение в корзину. Отменить можно и переключение плагинов."
+    "Для превью в библиотеке и проверки решений по экранам Атлас распаковывает только нужные файлы.",
+    "На больших досках при смене экрана и возврате на холст Атлас перерисовывает меньше линий. По ним по-прежнему можно переходить."
   ]
 }

@@ -100,6 +100,27 @@ async function run() {
       await shot('full-' + index);
     }
 
+    // Zooming in should keep the overview intact until the camera arrives.
+    const zoom = await page.evaluate(async () => {
+      const start = camera.k;
+      pageScreens[0].nav.click();
+      const flight = cameraFlight;
+      const preview = world.classList.contains('low') && pageScreens.every(s => s.thumbnail?.isConnected);
+      const goal = camera.k;
+      if (!flight) return { preview, moved: false };
+      flight.pause();
+      flight.currentTime = 90;
+      await new Promise(requestAnimationFrame);
+      interruptCamera();
+      const stopped = camera.k;
+      await new Promise(requestAnimationFrame);
+      const moved = stopped > start && stopped < goal && camera.k === stopped && !cameraFlight;
+      selectCard('');
+      fit(pageScreens, false);
+      return { preview, moved };
+    });
+    assert.deepEqual(zoom, { preview: true, moved: true });
+    await full();
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.locator('#pageList').evaluate(async rail => {
       const [a, b] = rail.querySelectorAll('.page-link');

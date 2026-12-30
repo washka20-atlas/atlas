@@ -30,8 +30,9 @@ def screen_index(pkg):
     import bridge
     result={}
     for s in pkg['screens']:
-        file=s['file'];html=pkg['files'][file]
-        sid=s.get('id') or bridge.Snapshot(html).meta.get('id') or PurePosixPath(file).stem
+        file=s['file']
+        if file not in pkg['files']:raise KeyError(file)
+        sid=s.get('id') or bridge.Snapshot(pkg['files'][file]).meta.get('id') or PurePosixPath(file).stem
         if not isinstance(sid,str) or not sid or sid in result:raise ValueError('Некорректный или повторяющийся ID экрана.')
         result[sid]=s
     return result

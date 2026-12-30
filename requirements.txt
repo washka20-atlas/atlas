@@ -1,6 +1,7 @@
 # Desktop service, Python 3.11+
 certifi==2026.11.20
 cryptography==51.0.1
+msgspec==0.23.0
 keyring==25.7.0; sys_platform == "darwin"
 PyNaCl==1.6.2
 websockets==17.4

@@ -1,6 +1,8 @@
 """Metadata and selected static screens for the local library. Never read a path outside the package."""
 from html.parser import HTMLParser
-import json
+from collections.abc import Mapping
+import codecs
+import msgspec
 from pathlib import PurePosixPath
 import re
 from urllib.parse import unquote
@@ -15,7 +17,7 @@ CSS_REFS=re.compile(r"""@import\s+(?:url\(\s*)?["']([^"']+)["']|url\(\s*["']?([^
 def relative(source,ref):
     if not ref or re.match(r'^(?:[a-z][\w+.-]*:|//|#)',ref,re.I):return ''
     parts=[] if ref.startswith('/') else source.split('/')[:-1]
-    for part in unquote(re.split('[?#]',ref,1)[0]).split('/'):
+    for part in unquote(re.split('[?#]',ref,maxsplit=1)[0]).split('/'):
         if part in ('','.'):continue
         if part=='..':
             if not parts:return ''
@@ -113,52 +115,104 @@ def preview_package(pkg,ids,load=None):
     return result
 
 
-def file_reader(db,space,key):
-    path='$.files' if space=='drafts' else '$.package.files'
-    def read(paths):
-        if not paths:return ()
-        return db.execute("""SELECT f.key,f.value FROM records r,json_each(CAST(r.body AS TEXT),?) f
-            WHERE r.space=? AND r.k=? AND f.key IN (SELECT value FROM json_each(?))""",
-            (path,space,key,json.dumps(list(paths))))
-    return read
+def validate_blob(blob):
+    # Raw validates structure without decoding every string. Check UTF-8 before any bytes go on the wire.
+    msgspec.json.decode(blob.read(),type=msgspec.Raw)
+    blob.seek(0)
+    decoder=codecs.getincrementaldecoder('utf-8')()
+    while block:=blob.read(256 << 10):
+        if b'\0' in block:raise ValueError('Некорректный JSON.')
+        decoder.decode(block)
+    decoder.decode(b'',final=True)
+
+
+class _Header(msgspec.Struct):
+    kind: object = None
+    title: object = None
+    time: object = None
+
+
+class _Package(msgspec.Struct):
+    screens: list
+    files: dict[str, msgspec.Raw]
+    key: object = None
+    name: object = None
+    css: object = None
+    themes: object = None
+    kits: object = None
+    view: object = None
+
+
+class _Item(_Header, kw_only=True):
+    package: _Package
+
+
+class _Files(Mapping):
+    """Keep offsets into one UTF-8 snapshot, never a decoded copy of every HTML file."""
+    def __init__(self,entries):
+        self.entries=entries
+
+    def __iter__(self):
+        return iter(self.entries)
+
+    def __len__(self):
+        return len(self.entries)
+
+    def __contains__(self,path):
+        return path in self.entries
+
+    def __getitem__(self,path):
+        return msgspec.json.decode(self.entries[path],type=str)
+
+
+def read_record(db,rowid,kind):
+    with db.blobopen('records','body',rowid,readonly=True) as blob:
+        return msgspec.json.decode(blob.read(),type=kind)
+
+
+def item_header(db,rowid):
+    header=read_record(db,rowid,_Header)
+    return header.kind,header.title
+
+
+def package_view(pkg):
+    return dict(screens=pkg.screens,files=_Files(pkg.files),css=pkg.css or [],
+                themes=pkg.themes or {},kits=pkg.kits or {},view=pkg.view or {},
+                key=pkg.key,name=pkg.name)
+
+
+def read_package(db,rowid,draft=False):
+    pkg=read_record(db,rowid,_Package) if draft else read_record(db,rowid,_Item).package
+    return package_view(pkg)
 
 
 def visual_package(db,rowid):
-    """Keep JSON1 reads per file so a single emoji cannot widen the entire board."""
     row=db.execute("SELECT space FROM records WHERE rowid=? AND length(body)>=?",(rowid,LARGE_RECORD)).fetchone()
-    if not row:return None
-    base='$' if row[0]=='drafts' else '$.package'
-    fields=('screens','css','themes','kits','view')
-    paths=[base+'.'+field for field in fields]
-    raw=db.execute("SELECT json_extract(CAST(body AS TEXT),?,?,?,?,?) FROM records WHERE rowid=?",
-                   (*paths,rowid)).fetchone()[0]
-    package={key:value for key,value in zip(fields,json.loads(raw)) if value is not None}
-    files={}
-    for key,value,kind in db.execute("""SELECT f.key,f.value,f.type FROM records r,json_each(CAST(r.body AS TEXT),?) f
-                                   WHERE r.rowid=?""",(base+'.files',rowid)):
-        if not isinstance(key,str) or kind!='text':return None
-        files[key]=value
-    return dict(package,files=files)
+    return read_package(db,rowid,row[0]=='drafts') if row else None
 
 
 def library_index(db):
-    rows=db.execute("""SELECT i.space,i.k,i.rev,json_extract(CAST(i.body AS TEXT),
-        '$.kind','$.title','$.time','$.package.screens'),d.k,d.rev,json_extract(CAST(d.body AS TEXT),'$.screens')
+    rows=db.execute("""SELECT i.rowid,i.k,i.rev,d.rowid,d.k,d.rev
         FROM records i LEFT JOIN records d ON i.space='items' AND d.space='drafts'
         AND d.k='atlas-library-view:/index.html:'||i.k||':draft'
         WHERE i.space IN ('items','team-items')""")
     result=[]
-    for space,key,rev,raw,draft,draft_rev,stored in rows:
-        kind,title,time,screens=json.loads(raw)
-        if stored:
-            screens=json.loads(stored)
-            if len(screens)!=1:kind='board'
-        load=file_reader(db,'drafts',draft) if stored else file_reader(db,space,key)
-        item=dict(id=key,kind=kind,title=title,time=time,count=len(screens),rev=rev,
-                  preview=dict(screens=screen_rows(screens,load)))
-        if stored:item.update(draftKey=draft,draftRev=draft_rev)
+    for rowid,key,rev,draft_id,draft,draft_rev in rows:
+        meta=read_record(db,rowid,_Header if draft_id is not None else _Item)
+        pkg=read_package(db,draft_id,True) if draft_id is not None else package_view(meta.package)
+        kind='board' if draft_id is not None and len(pkg['screens'])!=1 else meta.kind
+        screens=screen_rows(pkg['screens'],lambda paths: selected_files(pkg,paths))
+        item=dict(id=key,kind=kind,title=meta.title,time=meta.time,count=len(screens),rev=rev,
+                  preview=dict(screens=screens))
+        if draft_id is not None:item.update(draftKey=draft,draftRev=draft_rev)
         result.append(item)
+        del meta,pkg
     return result
+
+
+def selected_files(pkg,paths):
+    files=pkg['files']
+    return ((p,files[p]) for p in paths if p in files)
 
 
 def library_view(db,space,key,query):
@@ -168,22 +222,18 @@ def library_view(db,space,key,query):
         return [r[0] for r in db.execute("""SELECT k FROM records WHERE space='drafts'
             AND k GLOB 'atlas-library-view:/index.html:disk:*:draft'""")]
     if not key:raise ValueError('Выберите проект.')
-    base='$' if space=='drafts' else '$.package'
-    fields=('key','name','screens','css','themes','kits','view.theme','view.kit')
-    paths=[base+'.'+field for field in fields]
-    row=db.execute("""SELECT rev,json_extract(CAST(body AS TEXT),?,?,?,?,?,?,?,?)
-                      FROM records WHERE space=? AND k=?""",(*paths,space,key)).fetchone()
+    row=db.execute('SELECT rev,rowid FROM records WHERE space=? AND k=?',(space,key)).fetchone()
     if not row:
         if view=='index':return dict(rev=0,value=None)
         raise ValueError('Проект не найден.')
-    pkg=dict(zip(fields,json.loads(row[1])))
-    load=file_reader(db,space,key)
+    pkg=read_package(db,row[1],space=='drafts')
+    def load(paths):
+        return selected_files(pkg,paths)
     if view=='index' and space=='drafts':
-        return dict(rev=row[0],value=dict(key=pkg['key'],name=pkg['name'],screens=screen_rows(pkg['screens'],load)))
+        return dict(rev=row[0],value=dict(key=pkg.get('key'),name=pkg.get('name'),screens=screen_rows(pkg['screens'],load)))
     ids=query.get('screen',[])
     if view=='preview' and 1<=len(ids)<=COVER_LIMIT:
-        pkg['view']=dict(theme=pkg['view.theme'],kit=pkg['view.kit'])
-        return preview_package(pkg,ids,load)
+        return preview_package(pkg,ids)
     if view=='search' and 1<=len(ids)<=SEARCH_LIMIT:
         term=query['q'][0].casefold()
         screens=screen_rows(pkg['screens'],load)

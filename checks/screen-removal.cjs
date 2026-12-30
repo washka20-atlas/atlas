@@ -29,8 +29,12 @@ const engines=require(process.env.ATLAS_PLAYWRIGHT||'playwright');
    if(route.includes('workspace'))assert.equal(await fs.readFile(path.join(work,'incoming','one.html'),'utf8'),html);
    await byId.locator('.run-inline').click();const iframe=byId.locator('iframe.live-frame');await byId.frameLocator('iframe.live-frame').locator('body').waitFor();
    const rect=await iframe.boundingBox();await p.mouse.click(rect.x+rect.width*.8,rect.y+rect.height*.8,{button:'right'});
-   await p.getByRole('menuitem',{name:'Удалить с холста'}).waitFor();p.once('dialog',d=>d.dismiss());
-   await p.getByRole('menuitem',{name:'Удалить с холста'}).click();await iframe.waitFor();
+   await p.getByRole('menuitem',{name:'Удалить с холста'}).waitFor();
+   await Promise.all([
+     p.waitForEvent('dialog').then(dialog=>dialog.dismiss()),
+     p.getByRole('menuitem',{name:'Удалить с холста'}).click()
+   ]);
+   await iframe.waitFor();
    if(route.includes('workspace')){
      const field=byId.frameLocator('iframe.live-frame').getByLabel('Поле');
      await field.fill('Оставить до подтверждения записи');

@@ -52,6 +52,16 @@ const pw=require(process.env.ATLAS_PLAYWRIGHT||'playwright');
    const links=page.locator('#linksToggle');
    if(await links.getAttribute('aria-pressed')==='false')await links.click();
    await page.locator('#edges path.edge').first().waitFor({state:'attached'});
+   // A repeated measurement without a geometry change must preserve the hit target.
+   await page.waitForFunction(()=>!cameraFlight && !drawPending && !previewQueue.size);
+   assert.ok(await page.evaluate(async()=>{
+     const hit=edges.querySelector('.hit');
+     const s=pageScreens.find(s=>s.frame?.contentDocument?.body && s.anchors);
+     if(!hit||!s)return false;
+     measure(s);
+     await new Promise(requestAnimationFrame);
+     return hit.isConnected && hit.querySelector('title')?.textContent.length>0;
+   }));
    await links.click();await page.waitForFunction(()=>getComputedStyle(document.getElementById('edges')).opacity==='0');
    assert.equal(await page.locator('#edges .hit').first().evaluate(h=>getComputedStyle(h).pointerEvents),'none');
    await links.click();await page.waitForFunction(()=>getComputedStyle(document.getElementById('edges')).opacity==='1');

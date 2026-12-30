@@ -141,7 +141,7 @@ window.createAtlasWorkspace=function(ui){
     refreshBack();
     if(services.discussions)live?.mode(canvas);
     if(!canvas&&!changing)ui.dashboard(false).catch(report);
-    if(canvas)schedule();
+    if(canvas)schedule(true);
     if(!changing&&canvas){
       requestAnimationFrame(()=>{if(page==='canvas')window.atlasCanvas.previews?.(true);});
     }else if(!changing)window.atlasCanvas.previews?.(false);

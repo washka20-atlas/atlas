@@ -27,7 +27,8 @@ extension AtlasApp {
                 m.ensureComponents={ ids in
                     for key in AppComponents.required(ids) {
                         let runtime=URL(fileURLWithPath:CommandLine.arguments[3])
-                        let file="Atlas-"+key+"-0.5.1-macOS-"+AtlasRelease.arch+".tar.gz"
+                        let version=Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as! String
+                        let file="Atlas-"+key+"-"+version+"-macOS-"+AtlasRelease.arch+".tar.gz"
                         let p=Process()
                         p.executableURL=self.binaries!.appendingPathComponent("atlas-core")
                         p.arguments=[state.appendingPathComponent("library.sqlite3").path,"components","install",key,runtime.appendingPathComponent(file).path]

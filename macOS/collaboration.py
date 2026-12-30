@@ -13,7 +13,7 @@ import threads
 from onboarding import SetupAdvisor
 import transport
 import variants
-from library_preview import visual_package
+from library_preview import item_header, visual_package
 from team_changes import (action_anchor, apply_resolution, conflict_status, path_for, resolve,
                           select_primary, snapshot)
 from team_store import (PREFIX, SETTINGS, Store, board_id, board_url, by_event, check_event, digest,
@@ -282,8 +282,7 @@ class Team:
             key=(bid,rowid,revision)
             header=previous.get(key)
             if header is None:
-                header=tuple(db.execute("""SELECT json_extract(CAST(body AS TEXT),'$.kind'),
-                    json_extract(CAST(body AS TEXT),'$.title') FROM records WHERE rowid=?""",(rowid,)).fetchone())
+                header=item_header(db,rowid)
             headers[key]=header
             kind,title=header
             if kind!='board':continue

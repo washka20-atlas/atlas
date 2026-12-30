@@ -2,7 +2,6 @@
 """Loopback transport for the Atlas desktop window and local browsers."""
 import backups, reviews, projects
 import argparse
-import codecs
 import hashlib
 import json
 import migration
@@ -20,7 +19,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
-from library_preview import LARGE_RECORD, library_view
+from library_preview import LARGE_RECORD, item_header, read_package, validate_blob, library_view
 
 MAX_BODY = 64 * 1024 * 1024
 STREAMED = object()
@@ -129,11 +128,12 @@ def standalone_artifact(server, item):
             if draft and draft[0]!=1:return False
             catalog=server.catalog_path.read_text().removeprefix('globalThis.atlasDiskCatalog=').strip().removesuffix(';')
             return any(row['id']==item and row['kind']=='artifact' for row in json.loads(catalog))
-        return db.execute("""SELECT 1 FROM records i
+        row=db.execute("""SELECT i.rowid,d.rowid FROM records i
             LEFT JOIN records d ON d.space='drafts' AND d.k='atlas-library-view:/index.html:'||i.k||':draft'
-            WHERE i.space='items' AND i.k=? AND json_extract(CAST(i.body AS TEXT),'$.kind')='artifact'
-            AND CASE WHEN d.rev IS NOT NULL THEN json_array_length(CAST(d.body AS TEXT),'$.screens')
-                ELSE json_array_length(CAST(i.body AS TEXT),'$.package.screens') END=1""",(item,)).fetchone() is not None
+            WHERE i.space='items' AND i.k=?""",(item,)).fetchone()
+        if not row or item_header(db,row[0])[0]!='artifact':return False
+        pkg=read_package(db,row[1],True) if row[1] is not None else read_package(db,row[0])
+        return len(pkg.get('screens',[]))==1
 
 def encoded(value):
     return json.dumps(value,ensure_ascii=False,separators=(',',':')).encode()
@@ -630,14 +630,9 @@ class Handler(BaseHTTPRequestHandler):
                     row=db.execute("""SELECT rowid,rev,typeof(body)='blob' AND length(body)>=?
                                       FROM records WHERE space=? AND k=?""",(LARGE_RECORD,storage,key)).fetchone()
                     if 'since' in q and str(row[1] if row else 0)==q['since'][0]:return {'unchanged':True}
-                    if row and row[2] and db.execute("SELECT json_valid(CAST(body AS TEXT)) FROM records WHERE rowid=?",(row[0],)).fetchone()[0]:
+                    if row and row[2]:
                         with db.blobopen('records','body',row[0],readonly=True) as blob:
-                            # JSON1 alone accepts invalid UTF-8. Never send a partial invalid document.
-                            decoder=codecs.getincrementaldecoder('utf-8')()
-                            while block:=blob.read(BLOCK):
-                                if b'\0' in block:raise ValueError('Некорректный JSON.')
-                                decoder.decode(block)
-                            decoder.decode(b'',final=True)
+                            validate_blob(blob)
                             blob.seek(0)
                             self.reply(200,b'{"rev":'+encoded(row[1])+b',"value":',blob=blob)
                         return STREAMED

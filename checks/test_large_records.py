@@ -59,6 +59,24 @@ class LargeRecords(unittest.TestCase):
     def write(self,space,key,value):
         with self.store.db() as db:variants.write(db,space,key,value)
 
+    def test_large_reads_do_not_materialize_json_in_sqlite(self):
+        # JSON1 retains several full inputs for the lifetime of a single query.
+        original=host.open_db
+        scans=[]
+        def watch(server):
+            db=original(server)
+            db.set_trace_callback(lambda s: scans.append(s[:35]) if 'cast(body as text)' in s.lower() or 'cast(i.body as text)' in s.lower() else None)
+            return db
+        with patch.object(host,'open_db',watch):
+            index=json.loads(self.get('/api/items?view=index')[2])
+            self.assertEqual(index[0]['title'],self.item['title'])
+            self.assertEqual(index[0]['preview']['screens'][1]['id'],'note')
+            preview=json.loads(self.get(self.path+'&view=preview&screen=pay')[2])
+            self.assertNotIn('long.js',preview['files'])
+            self.assertEqual(preview['files']['img a.png'],self.pkg['files']['img a.png'])
+            self.assertEqual(self.get(self.path)[0],200)
+        self.assertEqual(scans,[])
+
     def get(self,path,**headers):
         with closing(http.client.HTTPConnection(*self.server.server_address,timeout=8)) as c:
             c.request('GET',path,headers={'X-Atlas-Client':'1',**headers})
