@@ -238,12 +238,12 @@ def public_snapshot(snapshot, share_notes, share_comments, share_history=True):
             'notes':snapshot['notes'] if share_notes else {}}
 
 
-def install_snapshot(db, board, snap):
+def install_snapshot(db, board, snap, *, cloud=False):
     projects.checked_snapshot(snap)
     require(not variants.record(db,'items',board),'Локальная копия уже существует.')
     pkg=dict(snap['package'],schema=1,key=board,demo=False,name=snap['title'])
     pkg.pop('view',None)
-    save_package(db,board,pkg)
+    save_package(db,board,pkg,cloud=cloud)
     variants.write(db,'layouts',layout_key(board),{k:v for k,v in snap['layout'].items()
                                                  if k in ('positions','primary')})
     for note in snap['comments']:
@@ -253,11 +253,12 @@ def install_snapshot(db, board, snap):
         variants.write(db,'notes',packed([board,sid]).decode(),dict(writer='initial',seq=1,text=body))
 
 
-def save_package(db, board, pkg):
+def save_package(db, board, pkg, *, cloud=False):
     require(pkg.get('key')==board,'Недопустимый ключ проекта.')
     size=len(packed(pkg))
     require(size<=transport.MAX_SNAPSHOT,'Копия проекта превышает 128 МиБ. Выберите меньше версий.')
-    require(size<=MAX_EVENT or local(db,'blobs:'+board) is True,
+    require(size<=MAX_EVENT or local(db,'blobs:'+board) is True or cloud
+            or (room(db,board) or {}).get('server','').startswith('atlas-cf://'),
             'Для этого проекта нужна ускоренная передача в Атласе 0.4.8.')
     projects.checked_snapshot(dict(package=pkg,title=pkg['name'],layout={},notes={},comments=[]))
     variants.write(db,'items',board,dict(id=board,kind='board',title=pkg['name'],
@@ -406,7 +407,8 @@ class Store:
         # A 0.3 executor must reject this mode even if it was downgraded after the handshake.
         if event.get('kind')=='ask' and event.get('task')=='variant' and event.get('placement')=='inplace':
             event={**event,'mode':'inplace'}
-        packets=transport.pack(self.vault.seed(db),info['peer'],info['project'],info['epoch'],event)
+        packets=transport.pack(self.vault.seed(db),info['peer'],info['project'],info['epoch'],event,
+                               cloud=info['server'].startswith('atlas-cf://'))
         db.executemany('INSERT INTO team_outbox(board,op,data) VALUES(?,?,?)',
                        [(board,p['op'],p['body']) for p in packets])
         if event.get('kind')!='models':

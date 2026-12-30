@@ -113,6 +113,7 @@ async function journal(page,host){
   assert.equal((await host.team('debug_status')).enabled,false);
   assert.ok(await button(panel,'Скачать отчёт').isDisabled());
   await shot(page,'disabled');
+  await emptyReport(page);
   const fail=route=>route.request().postDataJSON().action==='debug_set'?route.abort():route.continue();
   await page.route('**/api/team',fail);
   await enabled.press('Space');
@@ -159,6 +160,61 @@ async function journal(page,host){
   await panel.waitFor({state:'hidden'});
 }
 
+async function emptyReport(page){
+  const panel=modal(page),prepare=button(panel,'Сообщить об ошибке');
+  const subject=panel.getByRole('textbox',{name:'Что произошло?'});
+  const open=button(panel,'Открыть черновик на GitHub');
+  await prepare.click();
+  await subject.waitFor();
+  assert.ok(await subject.evaluate(n=>document.activeElement===n));
+  assert.ok(await open.isDisabled());
+  const phrase='При переключении зависает окно';
+  await subject.fill(phrase);
+  await shot(page,'empty-draft');
+  await narrow(page,'empty-draft');
+  await button(panel,'К журналу').click();
+  await prepare.click();
+  assert.equal(await subject.inputValue(),phrase);
+  for(const unsafe of ['/Users/'+privateValue+'/project.html','name@example.test','token='+privateValue]){
+    await subject.fill(unsafe);
+    await open.click();
+    await panel.getByRole('alert').waitFor();
+    assert.ok(await subject.evaluate(n=>document.activeElement===n));
+  }
+  assert.deepEqual(await page.evaluate(()=>window.issues),[]);
+  await subject.fill(phrase);
+  await open.click();
+  const [draft]=await page.evaluate(()=>window.issues.splice(0));
+  assert.equal(draft.title,'[Атлас] '+phrase);
+  assert.match(draft.body,/^Atlas [^\n]+$/);
+  await subject.fill(phrase+' + тест & повтор');
+  await page.evaluate(()=>{
+    const handlers=window.webkit.messageHandlers,handler=handlers.atlasIssue;
+    delete handlers.atlasIssue;
+    const click=HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click=function(){
+      window.issueLink=this.href;
+      handlers.atlasIssue=handler;
+      HTMLAnchorElement.prototype.click=click;
+    };
+  });
+  await open.click();
+  const url=new URL(await page.evaluate(()=>window.issueLink));
+  assert.equal(url.origin+url.pathname,'https://github.com/washka20-atlas/atlas/issues/new');
+  assert.deepEqual(Object.fromEntries(url.searchParams),{
+    template:'bug-macos.md',title:'[Атлас] '+phrase+' + тест & повтор',body:draft.body,
+  });
+  const metadata=draft.body+'\napi.library-meta · timeout';
+  await panel.locator('pre:visible').evaluate((node,body)=>{node.textContent=body;},metadata);
+  await open.click();
+  assert.deepEqual(await page.evaluate(()=>window.issues.splice(0)),[
+    {title:'[Атлас] '+phrase+' + тест & повтор',body:metadata},
+  ]);
+  await subject.fill('');
+  await page.keyboard.press('Escape');
+  await prepare.waitFor();
+}
+
 async function reports(page,host){
   const panel=modal(page),filter=panel.getByLabel('Фильтр журнала');
   const trace=panel.locator('pre').filter({hasText:'workspace.js:12:34'});
@@ -172,7 +228,7 @@ async function reports(page,host){
   const download=await received;
   assert.equal(download.suggestedFilename(),'Atlas-diagnostics.txt');
   assert.equal(await fs.readFile(await download.path(),'utf8'),report);
-  await button(panel,'Предпросмотр для GitHub').click();
+  await button(panel,'Сообщить об ошибке').click();
   await panel.getByText('После публикации запись увидят все.').waitFor();
   assert.equal(await panel.locator('pre:visible').textContent(),issue);
   assert.deepEqual(await page.evaluate(()=>window.issues),[]);
@@ -181,9 +237,10 @@ async function reports(page,host){
   await trace.waitFor();
   assert.equal(await filter.inputValue(),'errors');
   assert.deepEqual(await page.evaluate(()=>window.issues),[]);
-  await button(panel,'Предпросмотр для GitHub').click();
+  await button(panel,'Сообщить об ошибке').click();
   await button(panel,'Открыть черновик на GitHub').click();
-  assert.deepEqual(await page.evaluate(()=>window.issues),[issue]);
+  assert.deepEqual(await page.evaluate(()=>window.issues),[{title:'[Интерфейс] Отрисовка. Неверный тип данных.',body:issue}]);
+  await narrow(page,'preview');
   await button(panel,'К журналу').click();
   assert.ok(await trace.isVisible());
 }
@@ -194,8 +251,15 @@ async function withoutSettings(page){
   await button(page,'Настройки').click();
   await panel.getByText('Не удалось получить настройки этого Mac.').waitFor();
   await nav(page,'Диагностика');
-  await panel.getByText('Включите режим отладки и повторите действие, которое вызвало проблему.').waitFor();
+  await panel.getByText('Журнал пуст. Сообщить об ошибке можно и без записей.').waitFor();
   assert.ok(await panel.getByRole('switch',{name:'Режим отладки'}).isEnabled());
+  await language(page,'en');
+  await button(panel,'Report a bug').click();
+  await panel.getByRole('textbox',{name:'What happened?'}).waitFor();
+  await button(panel,'Open draft on GitHub').waitFor();
+  assert.doesNotMatch(await panel.innerText(),/[А-Яа-яЁё]/);
+  await page.keyboard.press('Escape');
+  await button(panel,'Report a bug').waitFor();
   await page.keyboard.press('Escape');
   await panel.waitFor({state:'hidden'});
 }

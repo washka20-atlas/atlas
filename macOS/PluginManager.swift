@@ -84,6 +84,8 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
   private(set) var busy = false
   private var queuedSwitches: [PluginInfo] = []
   private var links: [PluginLink] = []
+  private var homeLinks: [() -> Void] = []
+  private var failedInvitation: (() -> Void)?
   private weak var opener: NSWindow?
   private weak var responder: NSResponder?
 
@@ -293,6 +295,7 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
         busy = false
         if !queuedSwitches.isEmpty { change(queuedSwitches.removeFirst()) }
         else if !links.isEmpty { show(from: nil, link: links.removeFirst()) }
+        else if !homeLinks.isEmpty { homeLinks.removeFirst()() }
       }
       do { try await body() } catch {
         status.stringValue = pendingChanges.isEmpty ? error.localizedDescription :
@@ -1141,11 +1144,13 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
       throw PluginFailure(message: label("Плагин выключен.", "Plugin disabled."))
     }
     closePanel()
-    let next = PluginPanel(host: host)
+    let preview = catalog.sandbox ? state.appendingPathComponent("PluginCatalog", isDirectory: true) : nil
+    let next = PluginPanel(host: host, previewDirectory: preview)
     panel = next
-    next.onApplied = { [weak self] in
+    next.onApplied = { [weak self] updated in
       guard let self, let index = self.catalog.plugins.firstIndex(where: { $0.manifest.id == id })
       else { return }
+      if let updated { self.catalog.plugins[index] = updated }
       self.catalog.plugins[index].hasData = true
       self.render()
     }
@@ -1158,8 +1163,70 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
   func panelCode(library: Bool) async throws -> PluginCode {
     try await JSONDecoder().decode(PluginCode.self, from: host.run(library ? "libraryPanel" : "canvasPanel"))
   }
-  func enableHome(_ action: @escaping () -> Void) {
-    openPlugin("atlas.library") { action() }
+  func enableHome(invitation: Bool = false, _ action: @escaping () -> Void) {
+    if busy {
+      if homeLinks.count < 16 {
+        homeLinks.append { [weak self] in self?.enableHome(invitation: invitation, action) }
+      }
+      return
+    }
+    guard invitation else { openPlugin("atlas.library") { action() }; return }
+    failedInvitation = nil
+    performAction(retry: #selector(retryInvitation)) { [self] in
+      do {
+        guard try await prepareInvitation() else { return }
+        if starting { window?.orderOut(nil) }
+        action()
+      } catch {
+        failedInvitation = action
+        showWindow(nil)
+        throw error
+      }
+    }
+  }
+
+  @objc private func retryInvitation() {
+    if let action = failedInvitation { enableHome(invitation: true, action) }
+  }
+
+  private func prepareInvitation() async throws -> Bool {
+    let ids: Set<String> = ["atlas.library", "atlas.team"]
+    let checkingCatalog = checking
+    await feedTask?.value
+    try await reload()
+    let restoring = !componentInfo(ids).isEmpty
+    if ids.isSubset(of: enabledPackages.keys) && !restoring { return true }
+    if !checkingCatalog && !ids.isSubset(of: installedIDs) &&
+       (catalog.feed?.expired != false || catalog.feed?.invalid != false || offers(for: ids.subtracting(installedIDs)).isEmpty) {
+      checkFeed(manual: true)
+      await feedTask?.value
+    }
+    let missing = ids.subtracting(installedIDs)
+    let releases = offers(for: missing)
+    guard releases.count == missing.count else {
+      throw PluginFailure(message: label("Не удалось загрузить список плагинов для приглашения. Проверьте интернет.",
+                                         "Couldn’t load the plugins for this invitation. Check your connection."))
+    }
+    let detail = label("Включим библиотеку и командную работу. Подключение к проекту вы подтвердите отдельно.",
+                       "Enable Library and Team. You’ll confirm joining the project separately.")
+    let size = downloadSize(releases, ids: ids)
+    guard confirm(label("Открыть приглашение?", "Open invitation?"),
+                  size.isEmpty ? detail : detail + "\n\n" + size,
+                  label("Продолжить", "Continue")) else { return false }
+    let hashes = Dictionary(uniqueKeysWithValues: releases.map { ($0.release.manifest.id, $0.release.sha256) })
+    let installed = catalog.plugins.filter { $0.installed && ids.contains($0.manifest.id) }
+    let approved = Dictionary(uniqueKeysWithValues: installed.map { ($0.manifest.id, $0.hash) })
+    try await installing(ids, packages: releases) {
+      if !hashes.isEmpty { _ = try await host.run("update", ["approved":hashes]) }
+      // Enable the pair in one transaction without disabling other modules.
+      _ = try await host.run("enable", ["ids":Array(ids), "approved":approved.merging(hashes) { _, hash in hash }])
+    }
+    if restoring { pendingChanges.formUnion(ids) }
+    try await reload()
+    guard ids.isSubset(of: enabledPackages.keys) && componentInfo(ids).isEmpty else {
+      throw PluginFailure(message: label("Не удалось включить совместную работу.", "Couldn’t enable collaboration."))
+    }
+    return true
   }
   @objc func showHome() {
     if usesDownloads {

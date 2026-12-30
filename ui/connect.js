@@ -3,7 +3,8 @@
 window.atlasConnect = (() => {
   const enabled=()=>!window.atlasPagePaused&&window.atlasServices?.team!==false;
   const internet=window.atlasPreferences.internet;
-  const endpoint=url=>internet.isInternet(url)?internet.name(url):literal(new URL(url).host);
+  const {isCloudflare,cloudNotice}=internet;
+  const endpoint=url=>isCloudflare(url)?literal('Cloudflare'):internet.isInternet(url)?internet.name(url):literal(new URL(url).host);
   const roles={owner:'Владелец',editor:'Редактор',viewer:'Наблюдатель'};
   const api=(action,fields={})=>window.atlasHost.api('team',{action,...fields});
   const refresh=()=>window.dispatchEvent(new Event('atlas-dashboard-refresh'));
@@ -160,7 +161,8 @@ window.atlasConnect = (() => {
     ctx.generation=(ctx.generation||0)+1;
     const info=ctx.data.room,owner=info?.role==='owner';
     const trial=ctx.data.internet?.available&&(!info||internet.isInternet(info.server));
-    const servers=ctx.data.servers.filter(s=>s.owner&&!s.internet&&!internet.isInternet(s.url)&&(!info||s.url===info.server)&&
+    const cloud=ctx.data.cloudflare?.available&&ctx.data.cloudflare.can_host&&(!info||isCloudflare(info.server));
+    const servers=ctx.data.servers.filter(s=>s.owner&&!s.cloudflare&&!isCloudflare(s.url)&&!s.internet&&!internet.isInternet(s.url)&&(!info||s.url===info.server)&&
       (!s.direct||ctx.data.direct.running&&ctx.data.direct.url===s.url));
     const copies=ctx.data.projects.filter(p=>p.source===ctx.board&&p.role==='owner');
     screen('Пригласить коллегу');
@@ -169,7 +171,10 @@ window.atlasConnect = (() => {
       const label=el('strong','','Общая копия уже есть');
       content.append(group('ac-existing',group('ac-copy',label,literal(window.atlasScope.label(copy))),existing));
     }
-    if(!servers.length&&!trial){
+    if(!servers.length&&!trial&&!cloud){
+      if(isCloudflare(info?.server)){
+        content.append(note('Создайте новую ссылку на Mac владельца с настроенным Cloudflare.'));return;
+      }
       if(internet.isInternet(info?.server)){
         content.append(note('Для пробной связи нужен комплект Атласа с модулем интернет-соединения.'));return;
       }
@@ -201,7 +206,9 @@ window.atlasConnect = (() => {
     role.onchange();
     const server=picker(servers.map(s=>[s.url,new URL(s.url).host]));
     for(const option of server.options)literal(option);
-    if(trial)server.add(new Option(internet.label,'internet',true,true),0);
+    if(trial)server.add(new Option(cloud?'iroh · Пробный режим':internet.label,'internet',true,true),0);
+    if(cloud)server.add(new Option('Cloudflare','cloudflare',true,true),0);
+    if(trial&&internet.isInternet(ctx.service))server.value='internet';
     if(servers.some(s=>s.url===ctx.service))server.value=ctx.service;
     const mode=group('ac-mode');
     const blobs=checkbox('Ускорить первую загрузку');
@@ -213,6 +220,7 @@ window.atlasConnect = (() => {
       if(!url||share.hidden)return;
       message('Готовим приглашение…');
       const result=await api('share',{board:ctx.board,path:ctx.path,server:url,role:role.value,
+        ...(url==='cloudflare'?{consent:true}:{}),
         ...(!info&&server.value==='internet'&&internet.isInternet(url)&&blobs.field.checked?{blobs:true}:{}),
         include_comments:comments.field.checked,include_notes:notes.field.checked,include_history:history.field.checked});
       ctx.link=result.link;ctx.board=result.board;ctx.path=result.path;
@@ -234,13 +242,18 @@ window.atlasConnect = (() => {
       if(!online){
         blobs.field.checked=false;
         const direct=servers.find(s=>s.url===server.value)?.direct;
-        mode.append(note(direct?'Прямая связь между Mac. Оба устройства должны быть в сети.':'Обмен через подключённую службу.'));
-        return;
+        if(server.value!=='cloudflare'){
+          mode.append(note(direct?'Прямая связь между Mac. Оба устройства должны быть в сети.':'Обмен через подключённую службу.'));
+          return;
+        }
+        mode.append(note(cloudNotice));
+        if(!ctx.data.cloudflare.enabled)mode.append(note('При создании ссылки Атлас включит связь через Cloudflare на этом Mac.'));
+      }else{
+        if(running)mode.append(item('ID владельца',literal(internet.ownerId(state.url))),note('Пробная связь через iroh разрешена. Оба Mac должны быть в сети.'));
+        else mode.append(internet.notice());
+        if(!info)mode.append(group('ac-blob-option',blobs.label,help));
+        else if(info.blobs)mode.append(note(blobHelp));
       }
-      if(running)mode.append(item('ID владельца',literal(internet.ownerId(state.url))),note('Пробная связь через iroh разрешена. Оба Mac должны быть в сети.'));
-      else mode.append(internet.notice());
-      if(!info)mode.append(group('ac-blob-option',blobs.label,help));
-      else if(info.blobs)mode.append(note(blobHelp));
       if(!owner){
         const routes=group('ac-routes');
         if(!servers.some(s=>!s.direct))routes.append(button('Настроить сервер',()=>settings('servers')));
@@ -269,37 +282,46 @@ window.atlasConnect = (() => {
     let info;
     try{info=await api('peek',{link});}
     catch(error){enterInvitation(ctx);throw error;}
-    const trial=internet.isInternet(info.url),known=ctx.data.servers.some(s=>s.url===info.url);
+    const cloud=isCloudflare(info.url),trial=internet.isInternet(info.url),known=ctx.data.servers.some(s=>s.url===info.url);
+    if(cloud&&!ctx.data.cloudflare?.available){
+      screen('Войти по приглашению',hint('Для связи через Cloudflare обновите Атлас и включите плагин «Командная работа».'));
+      footer.append(button('Другая ссылка',()=>enterInvitation(ctx)));return;
+    }
     if(trial&&!ctx.data.internet?.available){
       screen('Войти по приглашению',hint('Для пробной связи нужен комплект Атласа с модулем интернет-соединения.'));
       footer.append(button('Другая ссылка',()=>enterInvitation(ctx)));return;
     }
-    const confirmation=checkbox(trial?'Я согласен на пробную связь через iroh':'Я сверил адрес сервера с владельцем');
-    screen('Войти по приглашению',el('h3','',trial?'Проверьте приглашение через интернет':'Проверьте адрес и роль'),
+    const confirmation=cloud?null:checkbox(trial?'Я согласен на пробную связь через iroh':'Я сверил адрес сервера с владельцем');
+    screen('Войти по приглашению',el('h3','',cloud?'Подключиться через Cloudflare?':trial?'Проверьте приглашение через интернет':'Проверьте адрес и роль'),
       trial?item('ID владельца',literal(internet.ownerId(info.url))):item('Сервер проекта',endpoint(info.url)),
       item('Ваша роль',roles[info.role]),
       note('Название и содержимое проекта появятся после подтверждения вашего Mac владельцем. Доступ к другим проектам останется прежним.'));
-    if(trial){
+    if(cloud){
+      content.append(notice(cloudNotice));
+      if(!ctx.data.cloudflare.enabled)content.append(note('При подключении Атлас включит связь через Cloudflare на этом Mac.'));
+    }else if(trial){
       if(info.blobs)content.append(notice(blobHelp));
       content.append(internet.notice());
     }
     else content.append(hint(known?'Убедитесь, что владелец прислал приглашение именно на этот сервер.':'Первое подключение к этому серверу. Сверьте домен с владельцем по другому каналу.'));
-    content.append(confirmation.label);
-    const join=primary(trial?'Разрешить и подключиться':'Подключиться и сверить',async()=>{
-      if(!confirmation.field.checked)return;
+    if(confirmation)content.append(confirmation.label);
+    const join=primary(cloud?'Подключиться':trial?'Разрешить и подключиться':'Подключиться и сверить',async()=>{
+      if(confirmation&&!confirmation.field.checked)return;
       message('Отправляем запрос владельцу…');
       let result;
-      try{result=await api('join',trial?{link,consent:true}:{link});}
+      try{result=await api('join',cloud||trial?{link,consent:true}:{link});}
       catch(error){
-        confirmation.field.checked=false;join.disabled=true;
-        content.append(hint('Если ссылка уже использована, отозвана или истекла, запросите новую у владельца.'));
+        if(confirmation){confirmation.field.checked=false;join.disabled=true;}
+        if(!cloud)content.append(hint('Если ссылка уже использована, отозвана или истекла, запросите новую у владельца.'));
         throw error;
       }
       ctx.board=result.board;ctx.path=boardPath(result.board);refresh();
       await track(ctx);
     });
-    join.disabled=true;
-    confirmation.field.onchange=()=>{join.disabled=!confirmation.field.checked;};
+    if(confirmation){
+      join.disabled=true;
+      confirmation.field.onchange=()=>{join.disabled=!confirmation.field.checked;};
+    }
     footer.append(button('Другая ссылка',()=>enterInvitation(ctx)),button('Отклонить',()=>dialog.close()),join);
   }
   function linkField(ctx){
@@ -452,7 +474,7 @@ window.atlasConnect = (() => {
   }
   function connectionMap(ctx,room){
     const trial=internet.isInternet(room.server);
-    const local=el('span','','Этот Mac'),host=literal(trial?internet.ownerId(room.server):new URL(room.server).host);
+    const local=el('span','','Этот Mac'),host=trial?literal(internet.ownerId(room.server)):endpoint(room.server);
     const peer=room.peer_name&&room.peer_name!=='Этот Mac'?literal(room.peer_name):el('span','','Второй Mac');
     const direct=ctx.data.servers.some(s=>s.url===room.server&&s.direct);
     function point(type,name,description){
@@ -460,7 +482,7 @@ window.atlasConnect = (() => {
       return group('ac-point',icon,name,note(description));
     }
     const map=group('ac-route',point('screen',local,roles[room.role]),
-      point('server',host,trial?'Через интернет':direct?'Прямая связь':'Служба проекта'),
+      point('server',host,trial||isCloudflare(room.server)?'Через интернет':direct?'Прямая связь':'Служба проекта'),
       point('screen',peer,roles[room.peer_role]||'Участник'));
     map.classList.toggle('ac-connected',room.connection==='online');
     if(room.presence)map.lastElementChild.append(note('Курсор на доске'));
@@ -542,7 +564,7 @@ window.atlasConnect = (() => {
     return {box:group('',actions,question),toggle};
   }
   function receivingScreen(ctx,room){
-    const trial=internet.isInternet(room.server);
+    const trial=internet.isInternet(room.server)||isCloudflare(room.server);
     const blob=room.progress?.blobs?room.progress:room.saved?.blobs?room.saved:null;
     const fast=!!(room.blobs||blob);
     if(!ctx.transfer?.progress.isConnected){
@@ -682,7 +704,7 @@ window.atlasConnect = (() => {
     }
     if(reuse)return;
     if(owner)footer.append(button('Участники и доступ',()=>settings('devices')));
-    if(trial)footer.append(button('Через интернет',()=>settings('internet')));
+    if(trial||isCloudflare(room.server))footer.append(button('Через интернет',()=>settings('internet')));
     else footer.append(button('Проверить связь',async()=>{
       message('Проверяем связь…');
       const result=await api('server_check',{url:room.server});

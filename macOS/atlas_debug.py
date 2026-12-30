@@ -204,20 +204,21 @@ def report(rows):
     version=platform.mac_ver()[0]
     system='macOS '+version if re.fullmatch(r'[0-9.]{1,16}',version) else sys.platform
     cpu=choice(platform.machine(),('arm64','x86_64','aarch64'),'other')
-    heading=f'Atlas {VERSION} | {system} | {cpu} | UTC'
+    heading=f'Atlas {VERSION} | {system} | {cpu}'
     def line(e):
         utc=datetime.fromtimestamp(e['at']/1000,timezone.utc).isoformat(timespec='milliseconds')
         fields=' '.join(f'{k}={v}' for k,v in e.items() if k in NUMBERS or k in ('code','relay','exception'))
         parts=[f"{utc} #{e['id']} {e['area']}.{e['action']} {e['state']} {fields}".rstrip()]
         if e.get('trace'):parts.append('  '+' > '.join(e['trace']))
         return '\n'.join(parts)
-    lines=[line(r) for r in rows]
-    text='\n'.join([heading,*lines])
-    recent=[i for i,row in enumerate(rows) if row['state'] in ('failed','retry','paused')]
-    end=recent[-1]+1 if recent else len(rows)
-    excerpt=[]
-    for item in reversed(lines[max(0,end-10):end]):
-        if sum(map(len,excerpt))+len(item)>1050:break
-        excerpt.append(item)
-    body='\n'.join([heading,*reversed(excerpt)])
-    return dict(report=text,issue='## Steps to reproduce\n\n\n## Expected result\n\n\n## Diagnostics\n\n```text\n'+body+'\n```')
+    text='\n'.join([heading+' | UTC',*map(line,rows)])
+    # The GitHub draft travels in a URL. Never include log lines, traces or identifiers.
+    recent=next((r for r in reversed(rows) if r['state'] in ('failed','retry','paused')),None)
+    problem=None
+    body=heading
+    if recent:
+        problem=dict(area=choice(recent.get('area'),AREAS,'app'),
+                     action=choice(recent.get('action'),ACTIONS,'request'),
+                     code=choice(recent.get('code'),CODES,'unknown'))
+        body+='\n{area}.{action} · {code}'.format(**problem)
+    return dict(report=text,issue=body,problem=problem)

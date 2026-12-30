@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 import blob_transfer
 import delivery
 import direct
+import cloudflare_link
 import download_control
 import peer_network
 from internet_link import Internet
@@ -40,6 +41,7 @@ class Sync:
         self.vault=self.store.vault
         self.direct=None
         self.internet=Internet(self.store,active=team.enabled('team'))
+        self.cloudflare=cloudflare_link.Cloudflare(self.store,active=team.enabled('team'))
         self.blobs=blob_transfer.Transfers(self)
         self.downloads=download_control.Controls(self)
         self.reports=delivery.Reports(self)
@@ -62,6 +64,7 @@ class Sync:
         return bool(meta.get('trashed') or meta.get('purged'))
 
     def start(self):
+        self.cloudflare.flush_revocations()
         with self.store.db(False) as db:
             boards=[bid for bid,state in db.execute('SELECT board,state FROM team_rooms') if state in LIVE]
         for board in boards:self.wake(board)
@@ -82,6 +85,7 @@ class Sync:
             self.direct.stop()
             self.direct=None
         self.blobs.stop()
+        self.cloudflare.close()
         self.internet.close()
         if not self.store.stopping.is_set():
             end=time.monotonic()+1.5
@@ -99,7 +103,7 @@ class Sync:
                 self.threads[board]=run
                 run.start()
 
-    def client(self,url,pin=None,create=False):
+    def client(self,url,pin=None,create=False,*,candidate=None):
         require(not self.stopping and self.team.enabled('team'),'Команда выключена на этом Mac.')
         with self.store.db(create) as db:
             row=db.execute('SELECT * FROM team_servers WHERE url=?',(url,)).fetchone()
@@ -113,6 +117,9 @@ class Sync:
                 require(url==transport._origin(url,pin or ''),'Используйте точный адрес без пути.')
                 self.vault.seed(db)
                 db.execute('INSERT INTO team_servers VALUES(?,?,?,0)',(url,pin or '',self.vault.seal(token)))
+        if url.startswith(cloudflare_link.SCHEME):
+            route=candidate or self.cloudflare.route(url,pin)
+            return transport.Relay(url,token,pin,worker=route)
         forwarded=None
         if url.startswith('iroh://'):
             forwarded,guest=self.internet.route(url)
@@ -135,6 +142,22 @@ class Sync:
             db.execute('UPDATE team_servers SET owner=1 WHERE url=?',(url,))
         self.store.notify()
         return {'ok':True,'url':url}
+
+    def set_cloudflare(self,args):
+        require(type(args.get('enabled')) is bool,'Выберите состояние канала.')
+        if args['enabled']:
+            require(args.get('consent') is True,'Подтвердите использование Cloudflare.')
+            self.cloudflare.enable()
+            self.start()
+        else:
+            self.cloudflare.close(disable=True)
+            with self.store.db(False) as db:
+                for board, in db.execute("SELECT board FROM team_rooms WHERE server LIKE 'atlas-cf://%'"):
+                    self.set_status(board,'offline',cloudflare_link.DISABLED,'disabled')
+                    self.store.point(board)
+                    self.outgoing.pop(board,None)
+        self.store.notify()
+        return {'ok':True}
 
     def run_internet(self,args):
         require(args.get('consent') is True,'Подтвердите использование пробной сети iroh.')
@@ -225,21 +248,38 @@ class Sync:
         role=args.get('role','editor')
         require(role in transport.ROLES,'Выберите роль участника.')
         server=text(args['server'],512)
+        cloud=server=='cloudflare'
+        require(not server.startswith(cloudflare_link.SCHEME),'Выберите Cloudflare в окне приглашения.')
+        if cloud:require(args.get('consent') is True,'Подтвердите использование Cloudflare.')
         fast=args.get('blobs',False)
         require(type(fast) is bool and (not fast or server.startswith('iroh://')),
                 'Для ускоренной передачи выберите связь через интернет.')
         with self.store.db(False) as db:
-            auth=db.execute('SELECT * FROM team_servers WHERE url=? AND owner=1',(server,)).fetchone()
-            require(auth,'Сначала привяжите сервер командой make pair.')
+            if not cloud:
+                auth=db.execute('SELECT * FROM team_servers WHERE url=? AND owner=1',(server,)).fetchone()
+                require(auth,'Сначала привяжите сервер командой make pair.')
+                pin=auth['pin']
             may_edit(db,original)
             info=room(db,original)
             if info:
-                require(info['role']=='owner' and info['server']==server and info['state'] in ('inviting','invited'),
+                same=info['server'].startswith(cloudflare_link.SCHEME) if cloud else info['server']==server
+                require(info['role']=='owner' and same and info['state'] in ('inviting','invited'),
                         'Только владелец может обновить ещё не принятое приглашение.')
-        client=self.client(server)
         project=info['project'] if info else uid()
         board=PREFIX+project
         invite=uid()
+        ticket=None
+        if cloud:
+            server,pin,ticket=self.cloudflare.prepare(project,invite,info['server'] if info else None)
+            try:
+                if not info:
+                    self.pair(server,self.cloudflare.services[server].pair(),pin)
+                route=self.cloudflare.route(server,pin)
+                require(route.available.wait(10) and not route.stop.is_set(),cloudflare_link.UNAVAILABLE)
+            except BaseException:
+                self.cloudflare.forget(server)
+                raise
+        client=self.client(server)
         client.call('create',project=project)
         with self.store.db() as db:
             identity=transport.device(self.vault.seed(db))
@@ -250,7 +290,7 @@ class Sync:
                 history=args.get('include_history') is True
                 filtered=public_snapshot(snap,notes,comments,history)
                 if fast:save_local(db,'blobs:'+board,True)
-                install_snapshot(db,board,filtered)
+                install_snapshot(db,board,filtered,cloud=cloud)
                 save_local(db,'source:'+board,original)
                 if history:
                     for item in projects.versions(db,original):
@@ -270,7 +310,7 @@ class Sync:
             db.execute("UPDATE team_rooms SET state='invited' WHERE board=?",(board,))
         self.wake(board)
         self.store.notify()
-        return {'link':transport.invite_link(server,project,invite,identity,role,auth['pin'],fast),
+        return {'link':transport.invite_link(server,project,invite,identity,role,pin,fast,ticket),
                 'board':board,'path':board_url(board)}
 
     def join(self,raw,consent=False):
@@ -279,6 +319,8 @@ class Sync:
         project=data['project']
         board=PREFIX+project
         internet=data['url'].startswith('iroh://')
+        cloud=data['url'].startswith(cloudflare_link.SCHEME)
+        require(not cloud or consent is True,'Подтвердите использование Cloudflare.')
         require(not internet or consent is True,'Подтвердите использование пробной сети iroh.')
         with self.store.db() as db:
             identity=transport.device(self.vault.seed(db))
@@ -286,27 +328,36 @@ class Sync:
             existing=room(db,board)
             require(not existing or existing['state'] in ('denied','pending'),'Вы уже подключались к этому проекту.')
         if internet:self.internet.enable()
+        candidate=self.cloudflare.guest(data) if cloud else None
         try:
-            client=self.client(data['url'],data['pin'],True)
+            client=self.client(data['url'],data['pin'],True,candidate=candidate)
             result=client.call('join',project=project,invite=data['invite'],device=identity)
             require(result['owner']==data['owner'] and result['role']==data['role'],'Состав приглашения не совпадает.')
-        except (ValueError,OSError):
+            with self.store.db() as db:
+                previous=room(db,board)
+                require(not previous or previous['state'] in ('denied','pending'),'Вы уже подключались к этому проекту.')
+                if cloud:
+                    save_local(db,'cf:'+data['url'],self.vault.seal(data['ticket']))
+                db.execute("""INSERT OR REPLACE INTO team_rooms(board,project,server,owner,peer,role,
+                           peer_role,invite,state) VALUES(?,?,?,?,?,?,'owner',?,'pending')""",
+                           (board,project,data['url'],data['owner'],data['owner'],data['role'],self.vault.seal(data['invite'])))
+                save_local(db,'blobs:'+board,fast)
+            if candidate:self.cloudflare.adopt(data['url'],candidate)
+        except BaseException:
+            if candidate:candidate.close()
             if internet:self.release_guest(data['url'])
             raise
-        with self.store.db() as db:
-            db.execute("""INSERT OR REPLACE INTO team_rooms(board,project,server,owner,peer,role,
-                       peer_role,invite,state) VALUES(?,?,?,?,?,?,'owner',?,'pending')""",
-                       (board,project,data['url'],data['owner'],data['owner'],data['role'],self.vault.seal(data['invite'])))
-            save_local(db,'blobs:'+board,fast)
         self.wake(board)
         self.store.notify()
         return dict(board=board,words=transport.words(project,data['invite'],data['owner'],identity,fast))
 
     def release_guest(self,url):
-        if not url.startswith('iroh://'):return
+        if not url.startswith(('iroh://',cloudflare_link.SCHEME)):return
         with self.store.db(False) as db:
             active=any(state in LIVE for state, in db.execute('SELECT state FROM team_rooms WHERE server=?',(url,)))
-        if not active:self.internet.forget(url)
+        if not active:
+            if url.startswith(cloudflare_link.SCHEME):self.cloudflare.forget(url)
+            else:self.internet.forget(url)
 
     def control(self,action,args):
         board=board_id(args)
@@ -360,7 +411,11 @@ class Sync:
                     return {'ok':True}
             with self.store.db() as db:
                 self.blobs.clear(db,board)
+                self.cloudflare.mark_revoked(db,info)
                 db.execute("UPDATE team_rooms SET state='inviting',invite=NULL,pending='',stage='' WHERE board=?",(board,))
+            if info['server'].startswith(cloudflare_link.SCHEME):
+                self.cloudflare.forget(info['server'])
+                self.cloudflare.flush_revocations()
         else:self.deactivate(board)
         self.store.notify()
         return {'ok':True}
@@ -368,8 +423,9 @@ class Sync:
     def initial(self,db,info):
         board=info['board']
         fast=local(db,'blobs:'+board,False)
-        limit=transport.MAX_SNAPSHOT if fast else transport.MAX_EVENT
-        error=blob_transfer.LIMIT if fast else 'Проект больше 64 МиБ. Выберите меньше версий.'
+        large=fast or info['server'].startswith(cloudflare_link.SCHEME)
+        limit=transport.MAX_SNAPSHOT if large else transport.MAX_EVENT
+        error=blob_transfer.LIMIT if large else 'Проект больше 64 МиБ. Выберите меньше версий.'
         snap=public_snapshot(snapshot(db,self.team.root,board),info['share_notes'],True)
         history=[]
         for v in projects.versions(db,board):
@@ -390,11 +446,13 @@ class Sync:
         require(len(packed(payload))<=limit,error)
         return payload
 
-    def deactivate(self,board):
+    def deactivate(self,board,*,expected_invite=None):
         with self.store.db() as db:
             info=room(db,board)
             if not info or info['state'] not in LIVE:return
+            if expected_invite is not None and info['invite']!=expected_invite:return
             state='denied' if info['state']=='pending' else 'revoked'
+            self.cloudflare.mark_revoked(db,info)
             db.execute("UPDATE team_rooms SET state=?,invite=NULL,pending='' WHERE board=?",(state,board))
             db.execute('DELETE FROM team_parts WHERE board=?',(board,))
             self.discard(board,db)
@@ -402,6 +460,7 @@ class Sync:
             save_local(db,'remote-models:'+board,[])
             self.team.jobs.stop_board(db,board,False)
         self.release_guest(info['server'])
+        self.cloudflare.flush_revocations()
         self.store.point(board)
         self.outgoing.pop(board,None)
         self.announced.discard(board)
@@ -460,7 +519,7 @@ class Sync:
         board=info['board']
         require(info['state']=='receiving' and info['peer']==info['owner'],'Повторная инициализация недопустима.')
         snap=event['snapshot']
-        install_snapshot(db,board,snap)
+        install_snapshot(db,board,snap,cloud=info['server'].startswith(cloudflare_link.SCHEME))
         for h in event.get('history',[]):
             projects.checked_snapshot(h['snapshot'])
             projects.insert_version(db,board,text(h['id'],128),text(h['title'],512),text(h['kind'],80),
@@ -482,7 +541,8 @@ class Sync:
         if n<=info['cursor']:return
         require(n==info['cursor']+1,'Пропущена операция. Нужна повторная синхронизация.')
         if record or packet['device']==info['peer']:
-            try:part=transport.unpack(self.vault.seed(db),info['peer'],info['project'],info['epoch'],packet)
+            cloud=info['server'].startswith(cloudflare_link.SCHEME)
+            try:part=transport.unpack(self.vault.seed(db),info['peer'],info['project'],info['epoch'],packet,cloud=cloud)
             except ValueError as exc:
                 if record:raise transport.RelayError('protocol') from exc
                 raise
@@ -496,7 +556,7 @@ class Sync:
                 if received==part['count']:
                     parts=db.execute('SELECT * FROM team_parts WHERE board=? AND group_id=?',params)
                     try:
-                        obj=transport.combine([dict(index=i['idx'],group=i['group_id'],count=i['count'],data=i['data']) for i in parts])
+                        obj=transport.combine([dict(index=i['idx'],group=i['group_id'],count=i['count'],data=i['data']) for i in parts],cloud=cloud)
                     except ValueError as exc:
                         if record:raise transport.RelayError('protocol') from exc
                         raise
@@ -880,6 +940,11 @@ class Sync:
                         rev=self.store.serial
                         self.store.changed.wait_for(lambda:self.stopping or self.store.serial!=rev,12)
                     continue
+                if info['server'].startswith(cloudflare_link.SCHEME) and not self.cloudflare.enabled:
+                    self.set_status(board,'offline',cloudflare_link.DISABLED,'disabled')
+                    with self.store.changed:
+                        self.store.changed.wait_for(lambda:self.stopping or self.cloudflare.enabled,12)
+                    continue
                 if info['server'].startswith('iroh://') and not self.internet.enabled:
                     self.set_status(board,'offline','Пробный обмен через интернет выключен на этом Mac.','disabled')
                     with self.store.changed:
@@ -940,7 +1005,8 @@ class Sync:
                 if self.stopping:return
                 if isinstance(exc,transport.RelayError) and exc.status in (401,403) and info and info['state']!='confirming':
                     self.store.debug.record('sync',getattr(exc,'sync_action','pull'),'failed',exc=exc,after=info['cursor'])
-                    self.deactivate(board)
+                    self.deactivate(board,expected_invite=info['invite'] if info['state']=='pending' else None)
+                    if info['state']=='pending':continue
                     return
                 failures=failures+1 if getattr(exc,'code','') in TRANSIENT else 0
                 previous,attempt=self.failed(board,info,exc,previous,attempt)

@@ -81,14 +81,18 @@ window.atlasDiagnostics=(()=>{
       ['network','offline','readOnly','invalid','unavailable','cancelled'].includes(code)?code:'exception');
     prior=code;
   });
-  function openIssue(body){
+  function openIssue(title,body){
     if(!enabled())return;
-    if(typeof body!=='string'||body.length>1500||!body.startsWith('## Steps to reproduce\n')||
+    if(typeof title!=='string'||title.length>140||!title.trim()||
+       /[@<>/\\\p{Cc}\p{Cf}]|(?:gh[pousr]_|github_pat_|sk-|Bearer\s)\S{8}|(?:token|secret|password|api[_-]?key)\s*[=:]|\b(?:\d{1,3}\.){3}\d{1,3}\b/iu.test(title))throw new RangeError();
+    if(typeof body!=='string'||body.length>256||
+       !/^Atlas (?:dev|\d+\.\d+\.\d+) \| (?:macOS [\d.]+|[a-z0-9]+) \| [a-z0-9_]+(?:\n[a-z]+\.[a-z_-]+ · [a-zA-Z_]+)?$/.test(body)||
        navigator.userActivation?.isActive===false)throw Error('Не удалось открыть GitHub.');
     const native=window.webkit?.messageHandlers?.atlasIssue;
-    if(native){native.postMessage(body);return;}
+    if(native){native.postMessage({title,body});return;}
     const link=document.createElement('a'),url=new URL('https://github.com/washka20-atlas/atlas/issues/new');
-    url.searchParams.set('body',body);link.href=url.href;
+    url.search=new URLSearchParams({template:'bug-macos.md',title,body});
+    link.href=url.href;
     link.rel='noopener noreferrer';link.target='_blank';link.click();
   }
   return {capture,openIssue};
@@ -98,7 +102,7 @@ window.atlasHost=(()=>{
   const workspace=location.pathname==='/index.html'&&query.has('workspace');
   let stamp='',lastCommand='',reading=false;
   const dependencies={
-    team:'relay_status relay_scan relay_select relay_portmap pair internet_start internet_stop internet_reconnect direct_start direct_stop server_check share peek join accept reject revoke presence download_pause download_resume download_cancel',
+    team:'relay_status relay_scan relay_select relay_portmap pair internet_start internet_stop internet_reconnect cloudflare_set direct_start direct_stop server_check share peek join accept reject revoke presence download_pause download_resume download_cancel',
     discussions:'thread message auto clarify',
     tasks:'rules decision auto live restore_inplace task_detail task_decisions ask preview clarify opinions approve decline cancel retry result tool_issue tool_revoke',
     assistants:'model_save model_check model_probe model_remove claude_login permission ask preview approve retry auto setup_plan',

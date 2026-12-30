@@ -789,7 +789,7 @@ window.createAtlasHub = function (hub) {
       }else{
         const route=window.atlasPreferences?.internet;
         b.append(icon(item.action==='message'?'chat':'join'));
-        info.append(eventTitle(item),rawNode('small','',route?.isInternet(item.source)?window.atlasLanguage.t('Через интернет')+' · '+route.ownerId(item.source):item.source));
+        info.append(eventTitle(item),rawNode('small','',route?.routeLabel(item.source)??item.source));
       }
       b.append(info);result.append(b);
     }

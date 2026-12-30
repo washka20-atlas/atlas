@@ -246,7 +246,49 @@ struct ManagerFirstRun {
     action(canvas)
     precondition(search.stringValue == "atlas.canvas" && toggles().count == 1)
     precondition(manager.window?.firstResponder === search.currentEditor())
-    manager.close()
     print("PASS clean presets, migration resume, quick toggles, scroll and search focus")
+
+    let guest: Set<String> = ["atlas.library", "atlas.team"]
+    var installs: [Set<String>] = [], opens: [Int] = [], changes: [Set<String>] = []
+    let originalInstall = manager.ensureComponents
+    manager.ensureComponents = { ids in installs.append(ids); try await originalInstall(ids) }
+    manager.applyPlugins = { changes.append(Set($0)) }
+    manager.showFirstRun()
+    answer("Отмена", expecting: "командную работу")
+    manager.enableHome(invitation: true) { opens.append(0) }
+    idle()
+    precondition(opens.isEmpty && installs.isEmpty && (control("atlas.team") as? NSSwitch)?.state == .off)
+    let disabled = Set(toggles().filter { $0.state == .off }.compactMap { $0.identifier?.rawValue })
+    answer("Продолжить")
+    manager.enableHome(invitation: true) { opens.append(1) }
+    idle()
+    precondition(opens == [1] && installs.isEmpty && changes.last == ["atlas.team"])
+    precondition(Set(toggles().filter { $0.state == .off }.compactMap { $0.identifier?.rawValue }) == disabled.subtracting(["atlas.team"]))
+    components = false
+    answer("Продолжить", expecting: "22 МБ")
+    manager.enableHome(invitation: true) { opens.append(2) }
+    idle()
+    precondition(opens == [1,2] && installs == [guest] && changes.last == guest)
+    answer("Удалить все")
+    action(item("Удалить все…"))
+    library = false
+    fail = true
+    manager.showFirstRun()
+    answer("Продолжить")
+    manager.enableHome(invitation: true) { opens.append(3) }
+    idle()
+    precondition(opens == [1,2] && !components && control("atlas.retry") != nil)
+    fail = false
+    answer("Продолжить")
+    action(control("atlas.retry")!)
+    precondition(opens == [1,2,3] && installs.last == guest)
+    manager.showFirstRun()
+    manager.enableHome(invitation: true) { opens.append(4) }
+    manager.enableHome(invitation: true) { opens.append(5) }
+    idle()
+    precondition(opens == [1,2,3,4,5] && toggles().count == 2 && toggles().allSatisfy { $0.state == .on })
+    precondition(Set(toggles().compactMap { $0.identifier?.rawValue }) == guest)
+    manager.close()
+    print("PASS invitation queue, cancel, existing library, repair, retry and minimal signed guest packages")
   }
 }

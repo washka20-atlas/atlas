@@ -19,6 +19,7 @@ import time
 from urllib.parse import urlsplit
 
 import certifi
+import zstandard
 from nacl.bindings import crypto_sign_BYTES
 from nacl.exceptions import CryptoError
 from nacl.public import Box
@@ -166,10 +167,15 @@ def _open(seed, peer, project, epoch, op, sender, body):
         raise ValueError("Не удалось проверить подпись или расшифровать пакет.") from None
 
 
-def pack(seed: bytes, peer: str, project: str, epoch: int, event: dict) -> list[dict]:
-    data = secrets.token_bytes(SALT) + _encode(event)
-    if len(data) > MAX_EVENT + SALT:
-        raise ValueError("Изменение больше 64 МиБ.")
+def pack(seed: bytes, peer: str, project: str, epoch: int, event: dict, *, cloud=False) -> list[dict]:
+    raw_event = _encode(event)
+    if len(raw_event) > (MAX_SNAPSHOT if cloud else MAX_EVENT):
+        raise ValueError("Изменение больше 128 МиБ." if cloud else "Изменение больше 64 МиБ.")
+    if cloud and len(raw_event) >= 65536:
+        compressed = zstandard.ZstdCompressor(level=3).compress(raw_event)
+        if len(compressed) < len(raw_event):
+            raw_event = compressed
+    data = secrets.token_bytes(SALT) + raw_event
     group = hashlib.sha256(data).digest()[:16]
     count = (len(data) + CHUNK - 1) // CHUNK
     key, packets = _key(seed), []
@@ -180,17 +186,18 @@ def pack(seed: bytes, peer: str, project: str, epoch: int, event: dict) -> list[
     return packets
 
 
-def _valid_part(index, count, data):
+def _valid_part(index, count, data, cloud=False):
     if type(index) is not int or type(count) is not int or not 0 <= index < count:
         return False
     if not isinstance(data, bytes) or not 0 < len(data) <= CHUNK:
         return False
     size = index * CHUNK + len(data)
-    return (size <= MAX_EVENT + SALT and (count - 1) * CHUNK < MAX_EVENT + SALT
+    limit = (MAX_SNAPSHOT if cloud else MAX_EVENT) + SALT
+    return (size <= limit and (count - 1) * CHUNK < limit
             and (index == count - 1 or len(data) == CHUNK))
 
 
-def unpack(seed: bytes, peer: str, project: str, epoch: int, part: dict) -> dict:
+def unpack(seed: bytes, peer: str, project: str, epoch: int, part: dict, *, cloud=False) -> dict:
     if not isinstance(part, dict) or not _positive(part.get("epoch", epoch)) or part.get("epoch", epoch) != epoch:
         raise ValueError("Эпоха пакета не совпадает.")
     _hex(part.get("op"))
@@ -199,26 +206,37 @@ def unpack(seed: bytes, peer: str, project: str, epoch: int, part: dict) -> dict
         raise ValueError("Пустая часть пакета.")
     group, index, count = PART.unpack_from(raw)
     data = raw[PART.size:]
-    if not _valid_part(index, count, data):
+    if not _valid_part(index, count, data, cloud):
         raise ValueError("Неверный номер или длина части.")
     return {"group": group.hex(), "index": index, "count": count, "data": data}
 
 
-def combine(parts: list[dict]) -> dict:
+def combine(parts: list[dict], *, cloud=False) -> dict:
     if not isinstance(parts, list) or not parts or not all(isinstance(p, dict) for p in parts):
         raise ValueError("Нет частей изменения.")
     group = _hex(parts[0].get("group"))
     ordered = {}
     for part in parts:
         index, count, data = part.get("index"), part.get("count"), part.get("data")
-        if (not _valid_part(index, count, data) or part.get("group") != group.hex()
+        if (not _valid_part(index, count, data, cloud) or part.get("group") != group.hex()
                 or count != len(parts) or index in ordered):
             raise ValueError("Не хватает частей изменения или найдены дубли.")
         ordered[index] = data
     raw = b"".join(ordered[index] for index in range(len(parts)))
     if hashlib.sha256(raw).digest()[:16] != group:
         raise ValueError("Повреждённое изменение.")
-    return _object(raw[SALT:])
+    payload = raw[SALT:]
+    # Only signed Worker events may contain a bounded Zstandard frame instead of JSON.
+    if cloud and payload.startswith(b'\x28\xb5\x2f\xfd'):
+        try:
+            frame = zstandard.get_frame_parameters(payload)
+            if not (0 < frame.content_size <= MAX_SNAPSHOT and frame.window_size <= MAX_SNAPSHOT):
+                raise ValueError("Недопустимый размер события.")
+            payload = zstandard.ZstdDecompressor().decompress(payload, max_output_size=MAX_SNAPSHOT,
+                                                             allow_extra_data=False)
+        except zstandard.ZstdError as exc:
+            raise ValueError("Повреждено сжатое изменение.") from exc
+    return _object(payload)
 
 
 def pack_presence(seed, peer, project, epoch, payload: dict) -> str:
@@ -284,6 +302,12 @@ def _origin(url, pin):
         host = parts.hostname
         if not host or parts.path not in ("", "/") or parts.netloc.endswith(":") or parts.port == 0:
             raise ValueError
+        if parts.scheme == "atlas-cf":
+            _hex(pin, 64)
+            _hex(host)
+            if not parts.port or url != f"atlas-cf://{host}:{parts.port}":
+                raise ValueError
+            return url
         if parts.scheme == "iroh":
             _hex(pin, 64)
             _hex(host, 64)
@@ -314,7 +338,7 @@ def _origin(url, pin):
         raise RelayError("invalid_url") from None
 
 
-def _invitation(url, project, invite, owner, role, pin, blobs=False):
+def _invitation(url, project, invite, owner, role, pin, blobs=False, ticket=None):
     _hex(project)
     _hex(invite)
     _hex(owner, 64)
@@ -322,6 +346,14 @@ def _invitation(url, project, invite, owner, role, pin, blobs=False):
         raise ValueError("Неизвестная роль в приглашении.")
     fields = {"url": _origin(url, pin), "project": project, "invite": invite,
               "owner": owner, "role": role, "pin": pin}
+    if fields['url'].startswith('atlas-cf://'):
+        generation = hashlib.sha256(invite.encode()).hexdigest()[:32]
+        if (urlsplit(url).hostname != project or not isinstance(ticket, str)
+                or not re.fullmatch(r'v2\.' + project + r'\.b\.' + generation + r'\.[a-f0-9]{64}', ticket)):
+            raise ValueError("Неверное приглашение Cloudflare.")
+        fields['ticket'] = ticket
+    elif ticket is not None:
+        raise ValueError("Неверный канал приглашения.")
     if type(blobs) is not bool or (blobs and not url.startswith("iroh://")):
         raise ValueError("Для ускоренной передачи выберите связь через интернет.")
     if blobs:
@@ -329,8 +361,8 @@ def _invitation(url, project, invite, owner, role, pin, blobs=False):
     return fields
 
 
-def invite_link(url, project, invite, owner, role, pin="", blobs=False) -> str:
-    fields = _invitation(url, project, invite, owner, role, pin, blobs)
+def invite_link(url, project, invite, owner, role, pin="", blobs=False, ticket=None) -> str:
+    fields = _invitation(url, project, invite, owner, role, pin, blobs, ticket)
     return LINK + base64.urlsafe_b64encode(_encode(fields)).rstrip(b"=").decode("ascii")
 
 
@@ -497,14 +529,32 @@ class _Incoming:
         return message
 
 
+class _WorkerConnection(http.client.HTTPSConnection):
+    """The guest uses a local socket pair. TCP_NODELAY is invalid on it on macOS."""
+    def __init__(self, host, port, *, context, timeout, dial):
+        super().__init__(host, port, timeout=timeout, context=context)
+        self._dial = dial
+
+    def connect(self):
+        with self._dial((self.host, self.port), self.timeout) as raw:
+            self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
+
+
 class Relay:
-    def __init__(self, url: str, token: str, pin: str = "", *, forward_port=None, guest=None):
+    def __init__(self, url: str, token: str, pin: str = "", *, forward_port=None, guest=None, worker=None):
         _hex(token, 64)
         self.url = _origin(url, pin)
         self._target = urlsplit(self.url)
         # QUIC routes terminate only at a local Atlas helper. TLS authenticates the
         # owner's certificate before either the HTTP token or the upgrade is sent.
-        if self._target.scheme == 'iroh':
+        self._worker = worker
+        if self._target.scheme == 'atlas-cf':
+            if worker is None or forward_port is not None:
+                raise RelayError('invalid_url')
+            self._target = urlsplit(f'https://127.0.0.1:{self._target.port}')
+        elif worker is not None:
+            raise RelayError('invalid_url')
+        elif self._target.scheme == 'iroh':
             if type(forward_port) is not int or not 1 <= forward_port <= 65535:
                 raise RelayError('invalid_url')
             self._target = urlsplit(f'https://127.0.0.1:{self._target.port}')
@@ -514,16 +564,30 @@ class Relay:
         self.guest = guest
         self.path_reports = False
         self.delivery_reports = False
-        self._timeout = INTERNET_TIMEOUT if guest is not None else TIMEOUT
+        self._timeout = INTERNET_TIMEOUT if guest is not None or worker is not None else TIMEOUT
         self._port = forward_port or self._target.port
         self._channel = threading.local()
         self._auth = {"Authorization": f"Bearer {token}"}
         self._ssl = _tls(self._target.hostname, pin) if self._target.scheme == "https" else None
 
     def _connection(self):
+        if self._worker:
+            return _WorkerConnection(self._target.hostname, self._port, timeout=self._timeout,
+                                     context=self._ssl, dial=self._dial)
         if self._ssl:
             return http.client.HTTPSConnection(self._target.hostname, self._port, timeout=self._timeout, context=self._ssl)
         return http.client.HTTPConnection(self._target.hostname, self._port, timeout=TIMEOUT)
+
+    def _dial(self, address, timeout, source_address=None):
+        if not self._worker:
+            return socket.create_connection(address, timeout=timeout, source_address=source_address)
+        if self._worker.stop.is_set():
+            raise ConnectionError('Канал Cloudflare выключен.')
+        if self._worker.service:
+            sock = self._worker.service.open_stream()
+            sock.settimeout(timeout)
+            return sock
+        return self._worker.dial(timeout)
 
     @contextmanager
     def sending(self):
@@ -599,7 +663,7 @@ class Relay:
         sock = None
         try:
             # Переданный сокет запрещает библиотеке следовать перенаправлениям.
-            sock = socket.create_connection(address, timeout=self._timeout)
+            sock = self._dial(address, self._timeout)
             sock.settimeout(None)
             connection = connect(
                 uri, sock=sock, ssl=self._ssl, proxy=None, additional_headers={**self._auth, DELIVERY_HEADER:'1'},

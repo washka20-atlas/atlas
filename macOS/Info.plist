@@ -7,7 +7,7 @@
     <key>CFBundleExecutable</key><string>Atlas</string>
     <key>CFBundleIdentifier</key><string>local.artifactcanvas.Atlas</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>22</string>
+    <key>CFBundleVersion</key><string>23</string>
     <key>SUPublicEDKey</key><string>lbRT+9YORUL29fkrX/lLJxAH6f7dfc6Yr0H3jWoMD1M=</string>
     <key>SUFeedURL</key><string>https://github.com/washka20-atlas/atlas/releases/latest/download/atlas-arm64.xml</string>
     <key>SURequireSignedFeed</key><true/>
@@ -16,7 +16,7 @@
     <key>SUEnableAutomaticChecks</key><false/>
     <key>SUAllowsAutomaticUpdates</key><false/>
     <key>SUEnableSystemProfiling</key><false/>
-    <key>CFBundleShortVersionString</key><string>0.5.2</string>
+    <key>CFBundleShortVersionString</key><string>0.5.3</string>
     <key>CFBundleIconFile</key><string>Atlas</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>

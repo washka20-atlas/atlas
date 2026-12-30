@@ -142,6 +142,10 @@ final class PluginHost {
 final class PluginPanel: NSWindowController, WKNavigationDelegate, NSWindowDelegate {
     private let host: PluginHost
     private var web: WKWebView?
+    private var pending: WKWebView?
+    private let previewDirectory: URL?
+    private var watchers: [DispatchSourceFileSystemObject] = []
+    private var reloadTask: DispatchWorkItem?
     private var generation = UUID()
     private var initial = true
     private var prepared: [String: Any]?
@@ -152,10 +156,11 @@ final class PluginPanel: NSWindowController, WKNavigationDelegate, NSWindowDeleg
     private(set) var applied: PluginTarget?
     private(set) var failure: String?
     var onClose: (() -> Void)?
-    var onApplied: (() -> Void)?
+    var onApplied: ((PluginInfo?) -> Void)?
 
-    init(host: PluginHost) {
+    init(host: PluginHost, previewDirectory: URL? = nil) {
         self.host = host
+        self.previewDirectory = previewDirectory
         let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 430, height: 296),
                            styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         win.isReleasedWhenClosed = false
@@ -189,28 +194,83 @@ final class PluginPanel: NSWindowController, WKNavigationDelegate, NSWindowDeleg
         window?.title = plugin.manifest.name
         status.stringValue = "Проверка доступа…"
         if focus { showWindow(nil) }
+        prepare()
+    }
+
+    // Watch both in-place writes and atomic renames, only in a core-confirmed test profile.
+    private func watch() {
+        guard let directory = previewDirectory, let selection, applied != nil else { return }
+        watchers.forEach { $0.cancel() }
+        watchers.removeAll()
+        let file = directory.appendingPathComponent(selection.id + ".atlasplugin")
+        for path in [directory, file] {
+            let fd = open(path.path, O_EVTONLY | O_NOFOLLOW)
+            guard fd >= 0 else { continue }
+            let source = DispatchSource.makeFileSystemObjectSource(
+                fileDescriptor: fd, eventMask: [.write, .rename, .delete], queue: .main)
+            source.setCancelHandler { Darwin.close(fd) }
+            source.setEventHandler { [weak self] in
+                guard let self, self.applied != nil else { return }
+                self.reloadTask?.cancel()
+                let task = DispatchWorkItem { [weak self] in
+                    guard let self, self.applied != nil else { return }
+                    self.watch()
+                    self.prepare(preview: true)
+                }
+                self.reloadTask = task
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: task)
+            }
+            watchers.append(source)
+            source.resume()
+        }
+    }
+
+    private func prepare(preview: Bool = false) {
+        guard let selection else { return }
+        generation = UUID()
+        unload(pending)
+        pending = nil
+        prepared = nil
         let token = generation
-        request = target.fields.merging(["id": plugin.manifest.id, "command": command,
-                                         "request": token.uuidString]) { _, value in value }
-        Task {
+        request = selection.target.fields.merging(["id": selection.id, "command": selection.command,
+                                                    "request": token.uuidString]) { _, value in value }
+        var fields = request
+        if preview { fields["preview"] = true }
+        Task { [self] in
             do {
-                let data = try await host.run("prepare", request)
+                let data = try await host.run("prepare", fields)
                 guard token == generation else { return }
-                guard let payload = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                if preview && data == Data("null".utf8) {
+                    failure = nil
+                    status.stringValue = "Только чтение выделения · Ревизия \(selection.target.revision)"
+                    return
+                }
+                guard var payload = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                       let js = payload["js"] as? String else { throw PluginFailure(message: "Нет кода панели") }
+                if preview {
+                    guard let hash = payload.removeValue(forKey: "preview") else {
+                        throw PluginFailure(message: "Нет подтверждения версии")
+                    }
+                    request["preview"] = hash
+                }
                 prepared = payload
                 let config = WKWebViewConfiguration()
                 config.websiteDataStore = .nonPersistent()
                 config.userContentController.addUserScript(WKUserScript(source: js, injectionTime: .atDocumentEnd,
                     forMainFrameOnly: true, in: .defaultClient))
                 let view = WKWebView(frame: .zero, configuration: config)
-                web = view
+                pending = view
                 initial = true
                 view.navigationDelegate = self
                 guard let box = window?.contentView else { return }
                 view.frame = NSRect(x: 0, y: 72, width: box.bounds.width, height: box.bounds.height-72)
                 view.autoresizingMask = [.width,.height]
-                box.addSubview(view)
+                if preview {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+                        guard let self, self.generation == token, self.pending != nil else { return }
+                        self.fail(PluginFailure(message: "Панель не ответила вовремя."))
+                    }
+                }
                 view.loadHTMLString("""
                 <!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy"
                 content="default-src 'none'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">
@@ -222,21 +282,25 @@ final class PluginPanel: NSWindowController, WKNavigationDelegate, NSWindowDeleg
 
     func webView(_ view: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        let allow = initial && view === web && action.targetFrame?.isMainFrame == true &&
+        let allow = initial && view === pending && action.targetFrame?.isMainFrame == true &&
             action.request.url?.absoluteString == "about:blank"
-        initial = false
+        if view === pending { initial = false }
         decisionHandler(allow ? .allow : .cancel)
     }
 
     func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
-        guard view === web, let payload = prepared else { return }
+        guard view === pending, let payload = prepared else { return }
         prepared = nil
         let token = generation
-        let args = payload.filter { $0.key != "js" }
+        var args = payload.filter { $0.key != "js" }
+        args["preview"] = request["preview"] != nil
         view.callAsyncJavaScript("""
             const style=document.createElement('style');style.textContent=css;document.head.append(style);
             window.atlasReceive(event);
-            return window.atlasReceive(command);
+            const result=await window.atlasReceive(command);
+            if(preview && (typeof window.atlasDispose !== 'function' ||
+                !document.getElementById('panel')?.childElementCount)) throw Error('Empty panel');
+            return result;
             """, arguments: args, in: nil, in: .defaultClient) { [weak self] result in
             guard let self, self.generation == token else { return }
             Task { @MainActor in
@@ -250,33 +314,68 @@ final class PluginPanel: NSWindowController, WKNavigationDelegate, NSWindowDeleg
                           reply["type"] as? String == "result" else {
                         throw PluginFailure(message: "Команда плагина отклонена")
                     }
+                    var updated: PluginInfo?
+                    if let package = reply["updated"] {
+                        let info = try JSONDecoder().decode(PluginInfo.self, from: JSONSerialization.data(withJSONObject: package))
+                        self.window?.title = info.manifest.name
+                        updated = info
+                    }
+                    self.unload(self.web)
+                    self.web = view
+                    self.pending = nil
+                    self.failure = nil
+                    self.window?.contentView?.addSubview(view)
                     self.applied = PluginTarget(fields)
                     self.status.stringValue = "Только чтение выделения · Ревизия \(self.applied?.revision ?? 0)"
-                    self.onApplied?()
+                    self.onApplied?(updated)
+                    if self.previewDirectory != nil && updated == nil {
+                        self.watch()
+                        self.prepare(preview: true)
+                    }
                 } catch { if self.generation == token { self.fail(error) } }
             }
         }
     }
 
     func webViewWebContentProcessDidTerminate(_ view: WKWebView) {
-        if view === web { fail(PluginFailure(message: "Панель остановлена. Откройте её снова.")) }
+        if view === web { web = nil; unload(view) }
+        else if view !== pending { return }
+        fail(PluginFailure(message: "Панель остановлена. Откройте её снова."))
     }
 
     private func fail(_ error: Error) {
-        dispose()
+        if web == nil {
+            dispose()
+        } else {
+            generation = UUID()
+            prepared = nil
+            unload(pending)
+            pending = nil
+        }
         failure = error.localizedDescription
-        status.stringValue = error.localizedDescription
+        status.stringValue = web == nil ? error.localizedDescription : "Оставлена рабочая версия. \(error.localizedDescription)"
+    }
+
+    private func unload(_ view: WKWebView?) {
+        view?.navigationDelegate = nil
+        view?.callAsyncJavaScript("window.atlasDispose?.()", arguments: [:], in: nil, in: .defaultClient, completionHandler: nil)
+        view?.stopLoading()
+        view?.removeFromSuperview()
     }
 
     func dispose() {
+        reloadTask?.cancel()
+        reloadTask = nil
+        watchers.forEach { $0.cancel() }
+        watchers.removeAll()
         generation = UUID()
         prepared = nil
         applied = nil
         failure = nil
         request.removeAll()
-        web?.callAsyncJavaScript("window.atlasDispose?.()", arguments: [:], in: nil, in: .defaultClient, completionHandler: nil)
-        web?.stopLoading()
-        web?.removeFromSuperview()
+        unload(pending)
+        pending = nil
+        unload(web)
         web = nil
     }
 

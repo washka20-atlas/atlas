@@ -234,7 +234,7 @@ window.atlasDiagnosticViews = (() => {
       }
       empty.hidden=any;
       empty.textContent=filter.value==='errors'?'Ошибок и повторов нет.':enabled.checked?
-        'Событий пока нет. Повторите действие, которое вызвало проблему.':'Включите режим отладки и повторите действие, которое вызвало проблему.';
+        'Событий пока нет. Повторите действие, которое вызвало проблему.':'Журнал пуст. Сообщить об ошибке можно и без записей.';
     }
     filter.onchange=filterRows;
     enabled.onchange=()=>execute(()=>request('debug_set',{enabled:enabled.checked}));
@@ -280,33 +280,54 @@ window.atlasDiagnosticViews = (() => {
 
   function reportActions(ui,main){
     const {node,form,group,title,actions,button,api,signal,show,focus}=ui;
-    const heading=title('Черновик для GitHub'),text=node('pre','ap-code');
-    const preview=group('ap-issue',heading,node('strong','','После публикации запись увидят все.'),node('p','',
-      'Проверьте обезличенный фрагмент отчёта. При открытии черновика GitHub получит этот текст. Публикацию вы подтверждаете на GitHub.'),
-      text);
-    heading.tabIndex=-1;preview.hidden=true;form.append(preview);
+    const subject=node('input'),prefix=node('span'),text=node('pre','ap-code');
+    subject.dataset.instant='';
+    subject.maxLength=110;
+    subject.autocomplete='off';
+    subject.setAttribute('aria-label','Что произошло?');
+    subject.placeholder='Например, при переключении досок зависает окно';
+    const field=node('label','ap-field');
+    field.append(node('span','','Что произошло?'),group('ap-issue-title',prefix,subject));
+    const preview=group('ap-issue',title('Черновик для GitHub'),field,
+      node('strong','','После публикации запись увидят все.'),node('p','',
+        'При открытии черновика GitHub получит заголовок и сводку ниже. Публикацию вы подтверждаете на GitHub.'),text);
+    preview.hidden=true;form.append(preview);
     const read=()=>api('debug_report',{},signal);
-    let scroll=0;
-    const prepare=button('Предпросмотр для GitHub',async()=>{
+    let scroll=0,edited=false;
+    subject.oninput=()=>{
+      edited=!!subject.value.trim();
+      open.disabled=!edited;show();
+    };
+    const prepare=button('Сообщить об ошибке',async()=>{
       try{
-        const {issue}=await read();
+        const {issue,problem}=await read();
+        if(signal.aborted)return;
         if(!issue)throw Error();
+        const area=problem?.area==='canvas'?'Canvas':label(areas,problem?.area,'Атлас');
+        prefix.textContent='['+window.atlasLanguage.t(area)+']';
+        if(!edited)subject.value=[label(operations,problem?.action,''),label(reasons,problem?.code,'')]
+          .filter(Boolean).map(window.atlasLanguage.t).join('. ');
+        open.disabled=!subject.value.trim();
         text.textContent=issue;
         scroll=form.scrollTop;main.hidden=true;preview.hidden=false;
-        actions.replaceChildren(back,open);form.scrollTop=0;show();focus(heading);
+        actions.replaceChildren(back,open);form.scrollTop=0;show();focus(subject);
       }catch{show('Не удалось подготовить отчёт. Повторите попытку.',true);}
     },'ap-primary');
-    const controls=[...exportButtons(ui,read),prepare];
+    const controls=exportButtons(ui,read);
     controls.forEach(button=>button.disabled=true);
-    actions.append(...controls);
+    actions.append(...controls,prepare);
     function dismiss(){
       text.textContent='';preview.hidden=true;main.hidden=false;form.scrollTop=scroll;
-      actions.replaceChildren(...controls);show();prepare.focus();
+      actions.replaceChildren(...controls,prepare);show();prepare.focus();
     }
     const back=button('К журналу',dismiss);
     const open=button('Открыть черновик на GitHub',()=>{
-      try{window.atlasDiagnostics.openIssue(text.textContent);}
-      catch{show('Не удалось открыть GitHub.',true);}
+      try{window.atlasDiagnostics.openIssue(prefix.textContent+' '+subject.value.trim(),text.textContent);}
+      catch(error){
+        if(error instanceof RangeError){
+          show('Уберите личные данные, ссылки, пути и ключи.',true);subject.focus();
+        }else show('Не удалось открыть GitHub.',true);
+      }
     },'ap-primary');
     form.closest('dialog').addEventListener('cancel',event=>{
       if(preview.hidden)return;

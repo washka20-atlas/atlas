@@ -300,7 +300,7 @@ window.atlasCollab=(()=>{
       label.classList.toggle('at-transfer',!!transfer);
       setText(label,title);
       const route=window.atlasPreferences.internet;
-      label.title=transfer||info.error||sync||(route.isInternet(info.server)?window.atlasLanguage.t('Через интернет')+' · '+route.ownerId(info.server):info.server);
+      label.title=transfer||info.error||sync||route.routeLabel(info.server);
       label.classList.toggle('at-alert',!transfer&&(!!info.error||info.delivery?.state==='blocked'));
       if(services.team)updatePeer(info);
       const viewer=info.role==='viewer'||info.state==='revoked';

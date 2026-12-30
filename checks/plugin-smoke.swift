@@ -87,13 +87,57 @@ struct PluginSmoke {
         func selection() -> NSSwitch? {
             all(window.contentView!).compactMap{$0 as? NSSwitch}.first{$0.identifier?.rawValue=="atlas.selection"}
         }
-        guard let off=selection(),let pinned=panel() else { fatalError("no toggle") }
+        guard selection() != nil, let pinned=panel() else { fatalError("no toggle") }
+        let package = state.appendingPathComponent("PluginCatalog/atlas.selection.atlasplugin")
+        let original = try Data(contentsOf: package)
+        func bytes(_ changes: [String:Any], code: String? = nil) throws -> Data {
+            var file = try JSONSerialization.jsonObject(with: original) as! [String:Any]
+            var manifest = file["manifest"] as! [String:Any]
+            manifest.merge(changes) { _, value in value }
+            file["manifest"] = manifest
+            if let code { file["js"] = code }
+            return try JSONSerialization.data(withJSONObject: file)
+        }
+        let frame = pinned.window!.frame
+        let first = pinned.window!.contentView!.subviews.compactMap{$0 as? WKWebView}.first!
+        source.makeKeyAndOrderFront(nil)
+        source.makeFirstResponder(field)
+        let draft = field.currentEditor()!
+        draft.string = "Незавершённый ввод"
+        let modified = try bytes(["name":"Панель после правки"])
+        try modified.write(to: package, options: .atomic)
+        wait("no atomic reload"){pinned.window?.title == "Панель после правки"}
+        func livePanel() -> WKWebView {
+            precondition(panel() === pinned && pinned.applied == link.target && pinned.window?.frame == frame)
+            precondition(source.firstResponder === draft && draft.string == "Незавершённый ввод")
+            let views = pinned.window!.contentView!.subviews.compactMap{$0 as? WKWebView}
+            precondition(views.count == 1)
+            return views[0]
+        }
+        let current = livePanel()
+        precondition(current !== first && first.superview == nil)
+        func reject(_ invalid: Data) throws {
+            let failure = pinned.failure
+            try invalid.write(to: package, options: .atomic)
+            wait("invalid replacement accepted"){pinned.failure != failure && pinned.failure != nil}
+            precondition(livePanel() === current && pinned.window?.title == "Панель после правки")
+        }
+        try reject(bytes(["permissions":["selection.read", "document.read"]]))
+        try reject(Data("bad JSON".utf8))
+        try reject(bytes([:], code: "throw Error('test')"))
+        var oldTitle: String?
+        current.evaluateJavaScript("document.body.innerText") { answer,_ in oldTitle=answer as? String }
+        wait("lost panel during reload"){oldTitle?.contains("Счёт и доставка")==true}
+        try original.write(to: package)
+        wait("failed restore after invalid package"){pinned.failure == nil && current.superview == nil}
+        precondition(livePanel() !== current)
+        print("PASS hot reload, atomic and direct writes, invalid code rollback, focused draft and selection retained")
         func toggle(_ control:NSSwitch, _ state:NSControl.StateValue) {
             control.state=state
             precondition(app.sendAction(control.action!,to:control.target,from:control))
             wait("switch not applied"){!manager.busy && selection()?.state==state}
         }
-        toggle(off,.off)
+        toggle(selection()!,.off)
         precondition(panel()===pinned && pinned.applied==nil)
         precondition(!all(pinned.window!.contentView!).contains{$0 is WKWebView})
         toggle(selection()!,.on)

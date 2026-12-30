@@ -222,10 +222,12 @@ def settings(team,db,board,thread):
     models=local(db,'models',{}) if team.enabled('assistants') else {}
     permissions={m:policy(db,board,m) for m in models}
     servers=[dict(url=r['url'],owner=bool(r['owner']),internet=r['url'].startswith('iroh://'),
-                  direct=bool(r['pin']) and not r['url'].startswith('iroh://')) for r in
+                  cloudflare=r['url'].startswith('atlas-cf://'),
+                  direct=bool(r['pin']) and not r['url'].startswith(('iroh://','atlas-cf://'))) for r in
              db.execute('SELECT url,owner,pin FROM team_servers')]
     return dict(profile=profile(db),servers=servers,room=info,projects=team.projects(db),
                 internet=team.sync.internet.settings(),
+                cloudflare=team.sync.cloudflare.settings(),
                 direct={**local(db,'direct',{}),'running':team.sync.direct is not None,'addresses':
                         [] if not team.enabled('team') else ['127.0.0.1'] if os.environ.get('ATLAS_TESTING')=='1' else direct.addresses()},
                 models=[{**{k:v for k,v in m.items() if k!='encrypted'},'has_secret':bool(m.get('encrypted'))}

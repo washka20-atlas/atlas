@@ -458,6 +458,13 @@ enum Message {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Preview {
+    installed: String,
+    hash: String,
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
 enum Action {
     Catalog,
@@ -529,6 +536,8 @@ enum Action {
         revision: i64,
         request: String,
         command: String,
+        #[serde(default)]
+        preview: bool,
     },
     Complete {
         id: String,
@@ -538,6 +547,7 @@ enum Action {
         request: String,
         command: String,
         reply: Message,
+        preview: Option<Preview>,
     },
 }
 
@@ -582,6 +592,44 @@ fn authorized<'a>(items: &'a Catalog, id: &str, request: &str, command: &str) ->
         return Err("Команда не зарегистрирована".into());
     }
     Ok(p)
+}
+
+// Only an unsigned panel previously approved in this disposable registry can be replaced.
+fn preview_panel(db: &Connection, dir: &Path, sandbox: bool, installed: &Item) -> Result<Item> {
+    let m = &installed.manifest;
+    if !sandbox || !installed.signature.is_empty() || m.panel != "selection" || dir.is_symlink() {
+        return Err("Перезагрузка доступна только в тестовом профиле".into());
+    }
+    let file = dir.join(format!("{}.atlasplugin", m.id));
+    if file.with_extension("atlasplugin.sig").try_exists()? {
+        return Err("Подписанный пакет нужно обновить через менеджер".into());
+    }
+    let mut next = item(bounded_file(&file, MAX_PACKAGE)?, vec![], sandbox, None)?;
+    let n = &next.manifest;
+    if m.id != n.id
+        || m.panel != n.panel
+        || m.permissions != n.permissions
+        || m.dependencies != n.dependencies
+        || !m
+            .commands
+            .iter()
+            .map(|c| &c.id)
+            .eq(n.commands.iter().map(|c| &c.id))
+        || updates::revoked(db, &next.hash)?
+    {
+        return Err("Изменены права, зависимости или команды. Проверьте пакет вручную.".into());
+    }
+    let used: i64 = db.query_row(
+        "SELECT coalesce(sum(length(package)),0) FROM packages WHERE id<>?",
+        [&m.id],
+        |r| r.get(0),
+    )?;
+    if used > (MAX_CATALOG - next.size) as i64 {
+        return Err("Превышен размер реестра".into());
+    }
+    next.installed = true;
+    next.enabled = true;
+    Ok(next)
 }
 
 // Built-in handlers have no dependencies. Verify only their own rows without scanning the catalog.
@@ -804,16 +852,30 @@ fn execute(db: &Connection, path: &Path, sandbox: bool, action: Action) -> Resul
             revision,
             request,
             command,
+            preview,
         } => {
             let plugin = authorized(&items, &id, &request, &command)?;
             if plugin.manifest.panel != "selection" {
                 return Err("Нет доступа к выделению".into());
             }
+            let candidate = if preview {
+                let next = preview_panel(db, &dir, sandbox, plugin)?;
+                if next.hash == plugin.hash {
+                    return Ok(Value::Null);
+                }
+                Some(next)
+            } else {
+                None
+            };
             let selected = selection(path, document, screen, revision)?;
-            let payload = Package::parse(&plugin.bytes)?;
-            Ok(json!({"js":payload.js,"css":payload.css,
+            let payload = Package::parse(&candidate.as_ref().unwrap_or(plugin).bytes)?;
+            let mut response = json!({"js":payload.js,"css":payload.css,
                 "event": Message::Changed{selection:Some(selected)},
-                "command": Message::Command{request,command}}))
+                "command": Message::Command{request,command}});
+            if let Some(next) = candidate {
+                response["preview"] = json!({"installed":plugin.hash,"hash":next.hash});
+            }
+            Ok(response)
         }
         Complete {
             id,
@@ -823,8 +885,10 @@ fn execute(db: &Connection, path: &Path, sandbox: bool, action: Action) -> Resul
             request,
             command,
             reply,
+            preview,
         } => {
-            if authorized(&items, &id, &request, &command)?.manifest.panel != "selection" {
+            let plugin = authorized(&items, &id, &request, &command)?;
+            if plugin.manifest.panel != "selection" {
                 return Err("Нет доступа к выделению".into());
             }
             let selected = selection(path, document, screen, revision)?;
@@ -833,12 +897,24 @@ fn execute(db: &Connection, path: &Path, sandbox: bool, action: Action) -> Resul
                     request: ref r,
                     selection: Some(ref s),
                 } if r == &request && s == &selected => {
+                    let mut response = json!(reply);
+                    if let Some(checked) = preview {
+                        let next = preview_panel(db, &dir, sandbox, plugin)?;
+                        if checked.installed != plugin.hash || checked.hash != next.hash {
+                            return Err("Пакет изменился во время проверки".into());
+                        }
+                        db.execute(
+                            "UPDATE packages SET package=? WHERE id=? AND enabled=1",
+                            params![next.bytes, id],
+                        )?;
+                        response["updated"] = json!(next);
+                    }
                     db.execute(
                         "INSERT INTO preferences(id,last_command) VALUES(?,?)
                                 ON CONFLICT(id) DO UPDATE SET last_command=excluded.last_command",
                         params![id, command],
                     )?;
-                    Ok(json!(reply))
+                    Ok(response)
                 }
                 Message::Error {
                     request: ref r,

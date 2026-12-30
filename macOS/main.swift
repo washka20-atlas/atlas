@@ -141,10 +141,7 @@ final class AtlasApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
                 if enabled.contains("atlas.artifacts") { manager.openArtifacts() }
                 else { manager.showFirstRun() }
             }
-            if !startupLinks.isEmpty {
-                application(NSApp,open:startupLinks)
-                startupLinks.removeAll()
-            }
+            openStartupLinks()
         } catch {
             ready=true
             diagnostic("load","unavailable")
@@ -161,10 +158,14 @@ final class AtlasApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         } else {
             launchLibrary()
         }
-        if !startupLinks.isEmpty {
-            application(NSApp, open:startupLinks)
-            startupLinks.removeAll()
-        }
+        openStartupLinks()
+    }
+
+    private func openStartupLinks() {
+        guard !startupLinks.isEmpty else { return }
+        let links = startupLinks
+        startupLinks.removeAll()
+        application(NSApp, open:links)
     }
 
     @objc private func showPlugins() { presentPlugins(nil) }
@@ -473,9 +474,15 @@ final class AtlasApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
                 continue
             }
             guard atlasLink(url, origin: URL(string:"http://127.0.0.1")!) != nil else { continue }
-            if minimal && (!libraryStarted || runtime?.handlers["library"] != true) {
+            let invitation = url.host?.lowercased() == "invite"
+            if minimal && invitation && libraryStarted && origin == nil {
+                if startupLinks.count < 16 { startupLinks.append(url) }
+                continue
+            }
+            if minimal && (!libraryStarted || runtime?.handlers["library"] != true ||
+                           (invitation && runtime?.services["team"] != true)) {
                 MainActor.assumeIsolated {
-                    managerForProfile()?.enableHome { [weak self] in
+                    managerForProfile()?.enableHome(invitation:invitation) { [weak self] in
                         guard let self else{return}
                         if let origin=self.origin, let target=atlasLink(url,origin:origin) {self.openWindow(target)}
                         else if self.pendingLinks.count<16 {
@@ -619,6 +626,8 @@ final class AtlasApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
                     guard self.service === child, self.origin == url else { return }
                     do { try await self.applyPlugins([]) }
                     catch { self.diagnostic("load","unavailable") }
+                    guard self.service === child, self.origin == url else { return }
+                    self.openStartupLinks()
                     if create {
                         if let created=await self.createBoardURL(url), self.origin==url {
                             self.windows.first?.start(origin:url,page:created)
@@ -1107,10 +1116,15 @@ final class AtlasWindow: NSWindowController, NSWindowDelegate, NSToolbarDelegate
     }
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.frameInfo.isMainFrame, let url = message.frameInfo.request.url, local(url) else { return }
-        if message.name == "atlasIssue", let body = message.body as? String {
-            guard !isTesting, body.utf8.count <= 1600, body.hasPrefix("## Steps to reproduce\n"),
+        if message.name == "atlasIssue", let fields = message.body as? [String:String] {
+            guard !isTesting, let title = fields["title"], let body = fields["body"],
+                  !title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty, title.utf16.count <= 140,
+                  title.range(of:#"(?i)[@<>/\\\p{Cc}\p{Cf}]|(?:gh[pousr]_|github_pat_|sk-|Bearer\s)\S{8}|(?:token|secret|password|api[_-]?key)\s*[=:]|\b(?:\d{1,3}\.){3}\d{1,3}\b"#, options:.regularExpression) == nil,
+                  body.utf8.count <= 256,
+                  body.range(of:#"\AAtlas (?:dev|\d+\.\d+\.\d+) \| (?:macOS [\d.]+|[a-z0-9]+) \| [a-z0-9_]+(?:\n[a-z]+\.[a-z_-]+ · [a-zA-Z_]+)?\z"#, options:.regularExpression) != nil,
                   var draft = URLComponents(string: "https://github.com/washka20-atlas/atlas/issues/new") else { return }
-            draft.queryItems = [URLQueryItem(name:"body", value:body)]
+            draft.queryItems = [URLQueryItem(name:"template", value:"bug-macos.md"),
+                                URLQueryItem(name:"title", value:title), URLQueryItem(name:"body", value:body)]
             draft.percentEncodedQuery = draft.percentEncodedQuery?.replacingOccurrences(of:"+", with:"%2B")
             if let url = draft.url, !NSWorkspace.shared.open(url) {
                 atlas?.diagnostic("open", "unavailable")

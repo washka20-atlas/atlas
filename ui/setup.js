@@ -123,7 +123,7 @@ async function settings(){
 async function restore(){
  const [{value,rev}]=await Promise.all([window.atlasHost.api('intro'),settings()]);
  revision=rev;failed=false;last='';queued=null;
- Object.assign(state,{page:value?.page||'goal',goal:value?.goal||'solo',route:value?.route||'private',
+ Object.assign(state,{page:value?.page||'goal',goal:value?.goal||'solo',route:value?.route||(prefs.cloudflare?.can_host?'internet':'private'),
   helper:value?.helper||'later',done:value?.done??existing,identity:prefs.profile.name==='Этот Mac'?'':prefs.profile.name,
   noMotion:prefs.profile.reduce==='always',optin:false,result:value?.result,exercise:null});
  if(!services.team)state.goal='solo';
@@ -282,9 +282,10 @@ async function confirmRequest(){
 
 const motion=()=>check('noMotion','Уменьшить движение','Сократить анимации при переключении экранов.');
 function service(){
+ if(state.route==='internet'&&prefs.cloudflare?.can_host)return 'cloudflare';
  if(state.route==='internet')return prefs.internet?.running&&prefs.internet.url;
  if(state.route==='private')return prefs.direct.running&&prefs.direct.url;
- return prefs.servers.find(s=>s.owner&&!s.direct&&!s.internet)?.url;
+ return prefs.servers.find(s=>s.owner&&!s.direct&&!s.internet&&!s.cloudflare&&!window.atlasPreferences.internet.isCloudflare(s.url))?.url;
 }
 function teamControls(label,action){
  return `<div class="issue" role="alert">${esc(problem)}</div><div class="intro-controls">
@@ -305,11 +306,14 @@ function configure(){
  note('После урока создайте проект и выберите «Пригласить коллегу». Там можно будет дать право просмотра или редактирования.','users');
  const setupLabel=state.route==='relay'?'Привязать сервер':state.route==='private'?'Настроить сеть':'Разрешить связь';
  return heading('Как связать два Mac?','Выберите, когда вы будете в сети. Проекты, которыми вы не делитесь, останутся личными.')+
- `<div class="choices">${choice('route','internet','Через интернет · пробный режим','Оба онлайн. Без статического IP и настройки роутера.','globe')}
+ `<div class="choices">${prefs.cloudflare?.can_host
+  ?choice('route','internet','Через Cloudflare','Оба Mac в сети. Проект передаётся в зашифрованном виде.','globe')
+  :choice('route','internet','Через интернет · пробный режим','Оба онлайн. Без статического IP и настройки роутера.','globe')}
  ${choice('route','relay','Через свой сервер','Можно работать в разное время. Нужен Linux-сервер.','box')}
  ${choice('route','private','В частной сети','Оба Mac в одной сети или связаны через VPN.','radio')}</div>
 
- ${ready?`<div class="tokenBox"><div class="pairTitle">${ico('circle-check')} Канал настроен</div>${share}${btn('service','Управление связью','plain')}</div>`:
+ ${service()==='cloudflare'?`<div class="tokenBox">${share}</div>`:
+ ready?`<div class="tokenBox"><div class="pairTitle">${ico('circle-check')} Канал настроен</div>${share}${btn('service','Управление связью','plain')}</div>`:
  state.route==='internet'?check('optin','Разрешить связь через публичные узлы iroh','Узлы видят адреса, время и объём передачи. Данные шифруются. Атлас будет восстанавливать связь при запуске, пока вы не отключите её в настройках.'):
  state.route==='relay'?note('Нужны адрес и одноразовый код владельца. Как их получить, покажем на следующем шаге.','terminal'):
  note('Атлас использует только выбранную сеть. Оба приложения должны быть открыты.','radio')}
@@ -336,7 +340,7 @@ function helpers(){
 }
 function recap(){
  const rows=[['goal','Режим',names[state.goal]],['connect','Профиль',state.identity||'Этот Mac']];
- if(state.goal==='team')rows.push(['connect','Канал',service()?routes[state.route]:'Подключить позже']);
+ if(state.goal==='team')rows.push(['connect','Канал',service()==='cloudflare'?'Cloudflare':service()?routes[state.route]:'Подключить позже']);
  if(services.assistants)rows.push(['helpers','Помощники',prefs.models.length?String(prefs.models.length):'Пока без ИИ']);
  return heading('Всё верно?','Проверьте выбор перед практикой. Настройки сохранятся на этом Mac.')+
  `<div class="recap">${rows.map(([k,label,value])=>btn('change:'+k,`<span>${label}</span><b ${label==='Профиль'&&state.identity?'data-no-i18n':''}>${esc(value)}</b>${ico('pen-line',15)}`,'change',`title="${t('Изменить')} · ${t(label)}"`)).join('')}</div>

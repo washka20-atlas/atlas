@@ -32,8 +32,8 @@ window.atlasPreferences = (() => {
     helpers:'Добавить помощника, модель, подключение, ключ API, Codex, Claude, Ollama',
     access:'Права помощника, доступ, ответы, файлы, внешняя модель, варианты, правки',
     limits:'Вложения, экраны, срок ожидания, запуски',
-    diagnostics:'Режим отладки, отладка, журнал, логи, ошибки, отчёт, GitHub',
-    internet:'iroh, шлюзы, пинг, потери пакетов, HTTPS, UDP, NAT, автопроброс порта', servers:'Свой сервер, Linux, Docker, код владельца',
+    diagnostics:'Сообщить об ошибке, режим отладки, отладка, журнал, логи, ошибки, отчёт, GitHub',
+    internet:'Cloudflare, iroh, шлюзы, пинг, потери пакетов, HTTPS, UDP, NAT, автопроброс порта', servers:'Свой сервер, Linux, Docker, код владельца',
     direct:'Частная сеть, порт', devices:'Пригласить коллегу, отозвать доступ',
     decisions:'Утверждение, согласование, разработка', auto:'Автоответы в обсуждении, диалоги',
     repository:'Папка проекта, исходники, MCP, CLI'
@@ -185,9 +185,9 @@ window.atlasPreferences = (() => {
     if(!window.atlasCollab)throw Error('Совместная работа сейчас недоступна.');
     if(action==='share'&&!window.atlasScope.available(project()))return navigate('devices');
     let server;
-    if(tab==='internet')server=data.internet?.url;
+    if(tab==='internet')server=data.cloudflare?.can_host?'cloudflare':data.internet?.url;
     if(tab==='direct')server=data.direct.url;
-    if(tab==='servers')server=context.server||data.servers.find(s=>s.owner&&!s.direct&&!s.internet)?.url;
+    if(tab==='servers')server=context.server||data.servers.find(s=>s.owner&&externalServer(s))?.url;
     const item={id:board,path:project()?.path||context.path,server};
     return leave(()=>{dialog.close();window.atlasCollab.open(action,action==='join'?undefined:item);});
   }
@@ -924,6 +924,13 @@ window.atlasPreferences = (() => {
   }
   const internetLabel='Через интернет · Пробный режим';
   const isInternet=url=>typeof url==='string'&&url.startsWith('iroh://');
+  const isCloudflare=url=>typeof url==='string'&&url.startsWith('atlas-cf://');
+  const externalServer=s=>!s.direct&&!s.internet&&!s.cloudflare&&!isInternet(s.url)&&!isCloudflare(s.url);
+  const cloudNotice='Изменения передаются через Cloudflare в зашифрованном виде. Оставьте Атлас открытым на обоих Mac. После обрыва обмен продолжится автоматически.';
+  function routeLabel(url){
+    if(isCloudflare(url))return 'Cloudflare';
+    return isInternet(url)?window.atlasLanguage.t('Через интернет')+' · '+ownerId(url):url;
+  }
   function ownerId(url){
     const id=new URL(url).hostname;
     return id.slice(0,8)+'…'+id.slice(-4);
@@ -933,14 +940,34 @@ window.atlasPreferences = (() => {
     name.append(node('span','','Через интернет'),' · ',literal(node('span','',ownerId(url))));
     return name;
   }
-  function internetNotice(){
-    return group('ap-internet-notice',node('strong','',internetLabel),
+  function internetNotice(label=internetLabel){
+    return group('ap-internet-notice',node('strong','',label),
       note('Оба Mac должны быть в сети. Статический IP и настройка портов не нужны.'),
       note('Публичные узлы iroh видят сетевые адреса, время и объём передачи. Иногда они пересылают зашифрованные данные. Содержимое остаётся закрытым.'),
       note('Атлас возобновляет связь при открытии, пока вы не остановите её в настройках. Для постоянной работы подключите свой сервер.'));
   }
   function internet(){
-    const state=data.internet;
+    const state=data.internet,cloud=data.cloudflare;
+    if(cloud?.available){
+      const active=toggle(cloud.enabled);
+      active.dataset.instant='';
+      active.onchange=()=>{
+        const enabled=active.checked;
+        execute(async()=>{
+          try{
+            await save('cloudflare_set',{enabled,consent:true},
+              enabled?'Связь через Cloudflare включена':'Связь через Cloudflare выключена. Правки сохранены на этом Mac.');
+          }catch(error){active.checked=cloud.enabled;throw error;}
+        });
+      };
+      form.append(row('Связь через Cloudflare',active,cloudNotice));
+      if(!state?.available){
+        actions.append(button('Войти по приглашению',()=>toTeam('join')));
+        if(cloud.can_host)actions.append(invite(true));
+        return;
+      }
+      if(state.enabled)form.append(title('iroh · Пробный режим'));
+    }
     if(!state?.available){
       form.append(title('Пробный режим недоступен'),note('Для пробной связи нужен комплект Атласа с модулем интернет-соединения.'));
       actions.append(button('Служба обмена',()=>navigate('servers')),button('Напрямую между Mac',()=>navigate('direct')));return;
@@ -948,7 +975,7 @@ window.atlasPreferences = (() => {
     const guests=data.servers.filter(s=>s.internet&&!s.owner);
     const start=host=>save('internet_start',{consent:true,host},'Пробная связь через интернет разрешена');
     if(state.enabled)diagnosticView('relays');
-    else form.append(internetNotice());
+    else form.append(internetNotice(cloud?.available?'iroh · Пробный режим':internetLabel));
     form.append(title('На этом Mac'),row('Пробная связь',node('span','',state.enabled?'Разрешена':'Выключена')));
     if(!state.enabled&&state.portmap){
       const port=toggle(true);
@@ -998,7 +1025,7 @@ window.atlasPreferences = (() => {
     }
     const states={active:'Доступ подтверждён',inviting:'Нужно приглашение',invited:'Приглашение создано',pending:'Ожидается подтверждение',confirming:'Проверка устройства',receiving:'Получаем проект',revoked:'Доступ отозван',denied:'Приглашение отклонено'};
     const owner=room.role==='owner',peer=room.peer_name&&room.peer_name!=='Этот Mac'?room.peer_name:'Второй Mac';
-    const route=isInternet(room.server)?internetName(room.server):literal(node('small','',room.server));
+    const route=isInternet(room.server)?internetName(room.server):literal(node('small','',routeLabel(room.server)));
     form.append(row('Обмен',node('span','',states[room.state]||'Проверьте состояние устройства'),route),
       title('Участники и устройства'),
       row(data.profile.name||'Этот Mac',node('span','',roles[room.role]||'Участник'),'Этот Mac',!!data.profile.name));
@@ -1078,7 +1105,7 @@ window.atlasPreferences = (() => {
       show('Связь проверена');
     }
     form.append(note('Владелец подключает свой сервер один раз. Для входа в проект коллега использует приглашение.'));
-    for(const server of (data.servers||[]).filter(s=>!s.direct&&!s.internet&&!isInternet(s.url))){
+    for(const server of (data.servers||[]).filter(externalServer)){
       const message=note('');
       form.append(row(server.url,button('Проверить связь',()=>check(server.url,message)),server.owner?'Сервер владельца':'Подключён по приглашению',true),message);
     }
@@ -1118,5 +1145,5 @@ window.atlasPreferences = (() => {
       return save('pair',{url,code:secret.value.trim()},'Сервер привязан к этому Mac');
     },button('Войти по приглашению',()=>toTeam('join')),invite());
   }
-  return {open,internet:{label:internetLabel,isInternet,ownerId,name:internetName,notice:internetNotice}};
+  return {open,internet:{label:internetLabel,isInternet,isCloudflare,routeLabel,cloudNotice,ownerId,name:internetName,notice:internetNotice}};
 })();

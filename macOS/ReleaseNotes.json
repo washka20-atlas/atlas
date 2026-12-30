@@ -1,12 +1,16 @@
 {
-  "version": "0.5.2",
-  "build": 22,
+  "version": "0.5.3",
+  "build": 23,
   "en": [
-    "Atlas reads only the document details and files needed for library previews and screen decisions.",
-    "On large boards, switching screens and returning to the canvas redraws fewer links. The links remain clickable."
+    "Accept a Cloudflare invitation directly in Atlas. Compare the four words before granting access. Both Macs must stay online to sync.",
+    "The development profile reloads a selection panel in its original window and keeps the working version if a rebuild fails.",
+    "You can report a problem in Settings → Diagnostics even when the log is empty. Review the title and diagnostic summary before opening GitHub.",
+    "Plugin authors can create, preview, build and check a panel with the Atlas SDK."
   ],
   "ru": [
-    "Для превью в библиотеке и проверки решений по экранам Атлас распаковывает только нужные файлы.",
-    "На больших досках при смене экрана и возврате на холст Атлас перерисовывает меньше линий. По ним по-прежнему можно переходить."
+    "Откройте приглашение Cloudflare в Атласе. Сверьте четыре слова перед выдачей доступа. Для обмена правками оба Mac должны быть в сети.",
+    "В профиле разработчика панель выделения обновляется в том же окне. При ошибке сборки остаётся рабочая версия.",
+    "В настройках диагностики можно сообщить об ошибке даже с пустым журналом. Перед переходом на GitHub вы увидите заголовок и краткую сводку.",
+    "Авторы плагинов могут создать, запустить, собрать и проверить панель с помощью SDK Атласа."
   ]
 }

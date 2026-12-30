@@ -25,6 +25,31 @@ class DiagnosticTests(unittest.TestCase):
         self.root=Path(tmp.name)
         self.debug=atlas_debug.DebugLog(self.root)
 
+    def test_issue_without_logging_does_not_create_a_database(self):
+        data=self.debug.command({'action':'debug_report'})
+        self.assertFalse(self.debug.path.exists())
+        self.assertFalse(data['enabled'])
+        self.assertEqual(data['issue'],data['report'].removesuffix(' | UTC'))
+        self.assertIsNone(data['problem'])
+
+    def test_issue_has_only_the_latest_problem_and_system_metadata(self):
+        self.debug.set(True)
+        self.debug.record('sync','pull',code='timeout',seq=19)
+        self.debug.record('canvas','render',code='TypeError',trace=['workspace.js:32:2'],seq=24)
+        self.debug.record('app','debug','info')
+        data=self.debug.command({'action':'debug_report'})
+        self.assertEqual(data['problem'],dict(area='canvas',action='render',code='TypeError'))
+        self.assertEqual(data['issue'].splitlines()[1:],['canvas.render · TypeError'])
+        for item in ['timeout','workspace.js','seq=24']:
+            self.assertIn(item,data['report'])
+            self.assertNotIn(item,data['issue'])
+
+    def test_issue_keeps_hyphenated_operation(self):
+        self.debug.set(True)
+        self.debug.record('api','library-meta',code='timeout')
+        summary=self.debug.command({'action':'debug_report'})['issue']
+        self.assertEqual(summary.splitlines()[1:],['api.library-meta · timeout'])
+
     def test_limit_redaction_and_opt_out(self):
         self.debug.record('app','error')
         self.assertFalse(self.debug.path.exists())

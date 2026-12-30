@@ -27,7 +27,7 @@ REPLIES=('message','clarification')
 NOTICES=('conflict','decision','vote','answer','consensus','proposal')
 TASK_EVENTS=('ask','job','answer','consensus','proposal','summary','agree','vote','decision','auto','status','review-request','cancel')
 SERVICE_ACTIONS={
-    'team':{'relay_status','relay_scan','relay_select','relay_portmap','pair','internet_start','internet_stop',
+    'team':{'relay_status','relay_scan','relay_select','relay_portmap','pair','internet_start','internet_stop','cloudflare_set',
             'internet_reconnect','direct_start','direct_stop','server_check','share','peek','join','accept',
             'reject','revoke','presence'}|set(download_control.ACTIONS),
     'discussions':{'thread','message','auto','clarify'},
@@ -247,6 +247,9 @@ class Team:
             result.update(connection='waiting',error='')
             issue=''
             if saved:=self.sync.saved(board,db):result['saved']=saved
+        elif info['server'].startswith('atlas-cf://') and not self.sync.cloudflare.enabled:
+            result.update(connection='offline',error='Связь через Cloudflare выключена.')
+            issue='disabled'
         elif info['server'].startswith('iroh://') and not self.sync.internet.enabled:
             result.update(connection='offline',error='Пробный обмен через интернет выключен на этом Mac.')
             issue='disabled'
@@ -341,7 +344,8 @@ class Team:
                 title=('Подтвердите новый Mac' if info['pending'] else
                        'Загрузка на паузе' if info.get('download_paused') else
                        'Получаем общую копию…' if info['state']=='receiving' else 'Ждём подтверждения')
-                source='Через интернет' if info['server'].startswith('iroh://') else info['server']
+                source=('Cloudflare' if info['server'].startswith('atlas-cf://') else
+                        'Через интернет' if info['server'].startswith('iroh://') else info['server'])
                 inbox.append(dict(board=board,title=title,source=labels.get(board) or source,
                                   action='devices',thread='',unread=False))
         actors={}
@@ -806,6 +810,7 @@ class Team:
         if action=='pair':return self.sync.pair(args['url'],args['code'])
         if action=='internet_start':return self.sync.run_internet(args)
         if action=='internet_stop':return self.sync.stop_internet()
+        if action=='cloudflare_set':return self.sync.set_cloudflare(args)
         if action=='internet_reconnect':return self.sync.reconnect(board_id(args))
         if action=='direct_start':return self.sync.run_direct(args)
         if action=='direct_stop':

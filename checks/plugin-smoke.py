@@ -70,7 +70,9 @@ with tempfile.TemporaryDirectory() as work:
     plan=call('plan',ids=['test.other'])
     assert [p['manifest']['id'] for p in plan]==[pid,'test.other']
     approved={p['manifest']['id']:p['hash'] for p in plan}
-    replace(commands=[],dependencies=[pid],version='0.1.1')
+    version=candidate['manifest']['version'].split('.')
+    version[-1]=str(int(version[-1])+1)
+    replace(commands=[],dependencies=[pid],version='.'.join(version))
     call('enable',ids=['test.other'],approved=approved,denied=True)
     assert not any(p['installed'] for p in call('catalog')['plugins'])
     extra.unlink()
@@ -86,6 +88,18 @@ with tempfile.TemporaryDirectory() as work:
     data=call('prepare',**base)
     assert 'private HTML' not in str(data['event'])
     reply=dict(type='result',request='req1',selection=data['event']['selection'])
+    assert p['hash'] == plugin['hash']
+    assert call('prepare',preview=True,**base) is None
+    for fields in (dict(id='other.id'),dict(api=2),dict(dependencies=['other.id']),dict(commands=[])):
+        target.write_text(json.dumps({**candidate,'manifest':{**candidate['manifest'],**fields}}))
+        call('prepare',preview=True,denied=True,**base)
+    target.write_bytes(raw + b'\n')
+    preview = call('prepare',preview=True,**base)['preview']
+    assert preview['installed'] == p['hash'] and preview['hash'] != p['hash']
+    target.write_bytes(raw + b' ')
+    call('complete',reply=reply,preview=preview,denied=True,**base)
+    assert call('catalog')['plugins'][0]['hash']==p['hash']
+    target.write_bytes(raw)
     call('complete',reply={**reply,'request':'wrong'},denied=True,**base)
     call('complete',reply={**reply,'html':'not allowed'},denied=True,**base)
     call('prepare',denied=True,**{**base,'command':'atlas.library.write'})
@@ -129,5 +143,6 @@ with tempfile.TemporaryDirectory() as work:
     assert not call('catalog')['plugins']
     target.write_bytes(raw)
     call('enable',ids=[pid],approved={pid:signed['hash']})
+    call('prepare',denied=True,preview=True,**{**base,'revision':8})
     assert call('prepare',**{**base,'revision':8})['event']['selection']['revision']==8
     print('PASS signed release profile, tampered package rejected, test flag ignored')

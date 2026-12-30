@@ -174,6 +174,18 @@ class Direct:
             self.stop()
             raise ValueError("Прямая связь не готова. Проверьте адрес и порт.")
 
+    def open_stream(self):
+        """Only the live, local Atlas service may be reached from the Worker."""
+        with self._lock:
+            if not self._ip.is_loopback or self._process is None or self._process.poll() is not None:
+                raise ConnectionError('Локальная служба недоступна.')
+            sock = socket.create_connection((str(self._ip), self._port), timeout=5)
+            if self._process.poll() is not None:
+                sock.close()
+                raise ConnectionError('Локальная служба остановлена.')
+            sock.settimeout(None)
+            return sock
+
     def pair(self) -> str:
         with self._lock:
             if self._process is None or self._process.poll() is not None:
