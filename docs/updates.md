@@ -1,6 +1,6 @@
 # Update Atlas on macOS
 
-Starting with Atlas 0.2.0, the installed Mac application checks [stable releases on GitHub](https://github.com/washka20/atlas/releases/latest). Earlier builds need a [manual installation](macos.md#install-from-a-disk-image) once. Choose the correct disk image for your Mac and replace your existing copy to avoid duplicate apps.
+Starting with Atlas 0.2.0, the installed Mac application checks [stable releases on GitHub](https://github.com/washka20-atlas/atlas/releases/latest). Earlier builds need a [manual installation](macos.md#install-from-a-disk-image) once. Choose the correct disk image for your Mac and replace your existing copy to avoid duplicate apps.
 
 ## Check, review and install
 
@@ -27,6 +27,8 @@ With beta releases enabled, Atlas also reads the [public GitHub release list](ht
 
 Atlas requires a signed feed for its bundle ID, validates the CPU-specific download path and asks [Sparkle](https://sparkle-project.org/documentation/publishing/) to verify the archive before extraction. It selects newer build numbers and rejects a lower marketing version. A cached update notice can survive a failed check. Installation checks the signed release again.
 
+Keep the original `washka20/atlas` path available as a GitHub redirect. Existing Atlas clients require this exact path in the signed DMG enclosure. New builds use `washka20-atlas/atlas` for feeds, release pages and component downloads. Before publishing, verify that both paths still serve the same signed files.
+
 The update key authenticates releases to an installed copy. First-install trust still depends on how you obtained the app. These builds have ad hoc code signatures and no Apple notarization. See [Apple’s guidance for opening apps](https://support.apple.com/en-us/102445).
 
 ## Test on a release Mac
@@ -49,7 +51,7 @@ Delete the temporary test directory after verification. The browser case `update
 Only a release maintainer with access to the project’s signing account can sign production feeds. The private key belongs in the release Mac’s Keychain under `local.artifactcanvas.Atlas.release`. Keep a protected backup under your normal signing-key policy. Never commit or print the private key. Build workers need only the public key. If you maintain a fork, use a distinct application identifier, Keychain account, update key, download path and feed URLs before distributing it.
 
 1. Increase `CFBundleVersion` and `CFBundleShortVersionString` in [Info.plist](../macOS/Info.plist). Update [ReleaseNotes.json](../macOS/ReleaseNotes.json) in both languages and keep package metadata and Linux release inputs aligned.
-2. Test the exact commit and wait for every [CI job](https://github.com/washka20/atlas/actions/workflows/ci.yml) to pass. Retain the SHA, architecture and checksums for both disk images. Include the two Linux archives from that run.
+2. Test the exact commit and wait for every [CI job](https://github.com/washka20-atlas/atlas/actions/workflows/ci.yml) to pass. Retain the SHA, architecture and checksums for both disk images. Include the two Linux archives from that run.
 3. Place the verified images in a private staging directory. Name them `Atlas-VERSION-macOS-arm64.dmg` and `Atlas-VERSION-macOS-x86_64.dmg` using the new numeric version. Copy the matching `Atlas-desktop-VERSION-macOS-ARCH.tar.gz` and `Atlas-team-VERSION-macOS-ARCH.tar.gz` next to each image. The hashes in each app are specific to its archives. From the clean checkout of the tested commit, run the following command on the signing Mac.
 
 ```sh

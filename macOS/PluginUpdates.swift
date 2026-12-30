@@ -96,7 +96,7 @@ struct PluginDownloads {
   var configuration = URLSessionConfiguration.ephemeral
   private var directory: URL { state.appendingPathComponent("PluginDownloads", isDirectory: true) }
   private func fetch(_ name: String, limit: Int) async throws {
-    let root = URL(string: "https://github.com/washka20/atlas/releases/download/plugins-v1/")!
+    let root = URL(string: "https://github.com/washka20-atlas/atlas/releases/download/plugins-v1/")!
     let request = URLRequest(
       url: root.appendingPathComponent(name), cachePolicy: .reloadIgnoringLocalCacheData,
       timeoutInterval: 20)

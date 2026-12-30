@@ -12,10 +12,12 @@ struct AtlasRelease: Codable, Equatable {
     #else
     static let arch = "x86_64"
     #endif
-    static let releases = "https://github.com/washka20/atlas/releases"
+    static let releases = "https://github.com/washka20-atlas/atlas/releases"
+    // Installed clients require this exact DMG URL in the shared signed feed.
+    private static let enclosureBase = "https://github.com/washka20/atlas/releases"
 
     var page: URL { URL(string: Self.releases + "/tag/v" + version)! }
-    var download: String { Self.releases + "/download/v\(version)/Atlas-\(version)-macOS-\(Self.arch).dmg" }
+    var download: String { Self.enclosureBase + "/download/v\(version)/Atlas-\(version)-macOS-\(Self.arch).dmg" }
     func notes(_ language: String) -> String {
         (language == "ru" ? ru : en).map { "• " + $0 }.joined(separator: "\n\n")
     }
@@ -79,7 +81,7 @@ struct AtlasReleaseIndex: Decodable {
     }
 
     static func load(_ completion: @escaping (Data?) -> Void) {
-        let url = URL(string:"https://api.github.com/repos/washka20/atlas/releases?per_page=30")!
+        let url = URL(string:"https://api.github.com/repos/washka20-atlas/atlas/releases?per_page=30")!
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForResource = 10
         configuration.httpShouldSetCookies = false

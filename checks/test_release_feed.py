@@ -16,6 +16,11 @@ class Release(unittest.TestCase):
         self.assertFalse(info['SUAllowsAutomaticUpdates'])
         self.assertFalse(info['SUEnableSystemProfiling'])
         version = data['version']
+        repo = 'https://github.com/washka20-atlas/atlas'
+        self.assertEqual(info['SUFeedURL'], f'{repo}/releases/latest/download/atlas-arm64.xml')
+        self.assertEqual(publisher.ATLAS, 'https://github.com/washka20/atlas')
+        notes = publisher.github_notes(data)
+        self.assertIn(f'{repo}/blob/v{version}/docs/macos.md',notes)
         for arch in publisher.ARCHS:
             sig = base64.b64encode(bytes(64)).decode()
             feed = ET.fromstring(publisher.appcast(data, info, arch, 34000, sig, 0))
@@ -30,7 +35,8 @@ class Release(unittest.TestCase):
             self.assertEqual(download.get('url'), f'https://github.com/washka20/atlas/releases/download/v{version}/Atlas-{version}-macOS-{arch}.dmg')
             self.assertEqual(download.get('length'),'34000')
             self.assertEqual(download.get('{'+publisher.SPARKLE+'}edSignature'),sig)
-            self.assertIn(download.get('url'),publisher.github_notes(data))
+            self.assertEqual(item.findtext('link'), f'{repo}/releases/tag/v{version}')
+            self.assertIn(f'{repo}/releases/download/v{version}/Atlas-{version}-macOS-{arch}.dmg',notes)
         with self.assertRaises(ValueError):
             publisher.filename(version,'other')
         with self.assertRaises(ValueError):

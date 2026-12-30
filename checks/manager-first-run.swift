@@ -8,7 +8,7 @@ private final class Feed: URLProtocol {
   override func stopLoading() {}
   override func startLoading() {
     let url = request.url!
-    precondition(url.deletingLastPathComponent().absoluteString == "https://github.com/washka20/atlas/releases/download/plugins-v1/")
+    precondition(url.deletingLastPathComponent().absoluteString == "https://github.com/washka20-atlas/atlas/releases/download/plugins-v1/")
     let source = URL(fileURLWithPath: CommandLine.arguments[2]).appendingPathComponent(url.lastPathComponent)
     guard !Self.offline, let data = try? Data(contentsOf: source) else {
       client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))

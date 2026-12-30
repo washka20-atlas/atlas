@@ -13,8 +13,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/washka20/atlas/actions/workflows/ci.yml"><img alt="Atlas CI" src="https://github.com/washka20/atlas/actions/workflows/ci.yml/badge.svg?branch=main"></a>
-  <a href="https://github.com/washka20/atlas/releases/latest">Download Atlas</a> ·
+  <a href="https://github.com/washka20-atlas/atlas/actions/workflows/ci.yml"><img alt="Atlas CI" src="https://github.com/washka20-atlas/atlas/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/washka20-atlas/atlas/releases/latest">Download Atlas</a> ·
   <a href="docs/macos.md">Install on Mac</a> ·
   <a href="docs/first-run.md">First run</a> ·
   <a href="docs/boards.md">Build a canvas</a> ·
@@ -22,20 +22,29 @@
   <a href="docs/linux.md">Self-host</a>
 </p>
 
+<p align="center">
+  <a href="https://github.com/orgs/washka20-atlas/projects/1/views/1">Roadmap</a> ·
+  <a href="https://github.com/orgs/washka20-atlas/projects/1/views/3">Task board</a> ·
+  <a href="https://github.com/orgs/washka20-atlas/projects/1/views/9">By component</a> ·
+  <a href="https://github.com/orgs/washka20-atlas/projects/1/views/8">Plugin catalog</a>
+</p>
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/hub-dark.png">
   <img src="docs/images/hub-light.png" alt="Atlas dashboard with the shared Pulse project, live tools, recent screens and assistant tasks" width="100%">
 </picture>
 
+[Plugin source](https://github.com/washka20-atlas/atlas-plugins) · [Plugin SDK](https://github.com/washka20-atlas/atlas-plugin-sdk) · [Catalog publisher](https://github.com/washka20-atlas/atlas-catalog)
+
 ## Start with a working screen
 
-**Try it in a browser.** [Download the source](https://github.com/washka20/atlas/archive/refs/heads/main.zip), unzip it and open [examples/live.html](examples/live.html) in a browser. Run the stopwatch, change the quantity in the estimate, then return to the stopwatch. Both screens keep their state. The offline viewer needs no account, server or build step.
+**Try it in a browser.** [Download the source](https://github.com/washka20-atlas/atlas/archive/refs/heads/main.zip), unzip it and open [examples/live.html](examples/live.html) in a browser. Run the stopwatch, change the quantity in the estimate, then return to the stopwatch. Both screens keep their state. The offline viewer needs no account, server or build step.
 
-**Work on a Mac.** Choose the disk image for Apple silicon or Intel on the [latest stable release](https://github.com/washka20/atlas/releases/latest) for macOS 14 and later. Drag Atlas to Applications, eject the disk image and open the installed copy. These builds are ad hoc signed and have no Apple notarization. See [installation and source builds](docs/macos.md).
+**Work on a Mac.** Choose the disk image for Apple silicon or Intel on the [latest stable release](https://github.com/washka20-atlas/atlas/releases/latest) for macOS 14 and later. Drag Atlas to Applications, eject the disk image and open the installed copy. These builds are ad hoc signed and have no Apple notarization. See [installation and source builds](docs/macos.md).
 
 **Get started in 0.5.1.** Choose **Create board** or **Open HTML**. Atlas downloads the required plugins and shared files from GitHub. Use **All plugins** to install, turn off or remove tools. Your projects stay on this Mac.
 
-**Stay up to date.** Starting with 0.2.0, Atlas checks the [latest stable release](https://github.com/washka20/atlas/releases/latest). From 0.4.3, you can also opt in to signed beta releases in **Settings → Updates**. Preview the changes, save your work and choose when to restart. The update button stays visible until you install the release. [How updates work](docs/updates.md)
+**Stay up to date.** Starting with 0.2.0, Atlas checks the [latest stable release](https://github.com/washka20-atlas/atlas/releases/latest). From 0.4.3, you can also opt in to signed beta releases in **Settings → Updates**. Preview the changes, save your work and choose when to restart. The update button stays visible until you install the release. [How updates work](docs/updates.md)
 
 **First launch.** Pick **On this Mac** and **Skip AI for now** to try Atlas with no account or server. In the [five-step tutorial](docs/first-run.md), you compare two labels for the same button, leave a pin and record a decision. A teammate and both assistant replies are simulated in this lesson.
 

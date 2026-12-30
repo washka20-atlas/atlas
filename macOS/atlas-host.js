@@ -87,7 +87,7 @@ window.atlasDiagnostics=(()=>{
        navigator.userActivation?.isActive===false)throw Error('Не удалось открыть GitHub.');
     const native=window.webkit?.messageHandlers?.atlasIssue;
     if(native){native.postMessage(body);return;}
-    const link=document.createElement('a'),url=new URL('https://github.com/washka20/atlas/issues/new');
+    const link=document.createElement('a'),url=new URL('https://github.com/washka20-atlas/atlas/issues/new');
     url.searchParams.set('body',body);link.href=url.href;
     link.rel='noopener noreferrer';link.target='_blank';link.click();
   }

@@ -9,7 +9,7 @@
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleVersion</key><string>22</string>
     <key>SUPublicEDKey</key><string>lbRT+9YORUL29fkrX/lLJxAH6f7dfc6Yr0H3jWoMD1M=</string>
-    <key>SUFeedURL</key><string>https://github.com/washka20/atlas/releases/latest/download/atlas-arm64.xml</string>
+    <key>SUFeedURL</key><string>https://github.com/washka20-atlas/atlas/releases/latest/download/atlas-arm64.xml</string>
     <key>SURequireSignedFeed</key><true/>
     <key>SURequireFeedBundleIdentifier</key><true/>
     <key>SUVerifyUpdateBeforeExtraction</key><true/>

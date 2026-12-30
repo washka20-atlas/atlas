@@ -59,7 +59,7 @@ done
 git archive --format=tar HEAD examples workspace | tar -xf - -C "$assets"
 cp "$root/examples/live.html" "$assets/examples/live.html"
 cp "$src/Info.plist" "$bundle/Contents/Info.plist"
-plutil -replace SUFeedURL -string "https://github.com/washka20/atlas/releases/latest/download/atlas-$(uname -m).xml" "$bundle/Contents/Info.plist"
+plutil -replace SUFeedURL -string "https://github.com/washka20-atlas/atlas/releases/latest/download/atlas-$(uname -m).xml" "$bundle/Contents/Info.plist"
 "$src/sparkle.sh" "$stage/sparkle"
 ditto --noextattr --norsrc "$stage/sparkle/Sparkle.framework" "$bundle/Contents/Frameworks/Sparkle.framework"
 cp "$src/ReleaseNotes.json" "$resources/"

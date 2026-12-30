@@ -271,7 +271,7 @@ def smoke(app, dock, check_upgrade):
     manifest = json.loads((assets.parent / "ReleaseNotes.json").read_bytes())
     require(info['CFBundleVersion'] == str(manifest['build']) and info['CFBundleShortVersionString'] == manifest['version'],
             'Release notes and app versions differ')
-    feed = 'https://github.com/washka20/atlas/releases/latest/download/atlas-' + platform.machine() + '.xml'
+    feed = 'https://github.com/washka20-atlas/atlas/releases/latest/download/atlas-' + platform.machine() + '.xml'
     require(info['SUFeedURL'] == feed and info['SUPublicEDKey'] and all(info[k] for k in (
         'SURequireSignedFeed','SURequireFeedBundleIdentifier','SUVerifyUpdateBeforeExtraction')),
         'Missing update verification settings')

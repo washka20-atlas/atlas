@@ -1,6 +1,6 @@
 # Build and test Atlas
 
-Start with a clean clone of [washka20/atlas](https://github.com/washka20/atlas). The Mac app includes the necessary runtimes for everyday use. These instructions are for development and verification.
+Start with a clean clone of [washka20-atlas/atlas](https://github.com/washka20-atlas/atlas). The Mac app includes the necessary runtimes for everyday use. These instructions are for development and verification.
 
 ## Project map
 
@@ -110,6 +110,6 @@ The clock starts at the simulated Enter key. Local and remote commit times are f
 - [macOS builds and isolated smoke checks](macos.md)
 - [Linux archives, installation, backup and recovery](linux.md)
 - [Build and sign stable update feeds](updates.md#publish-a-release)
-- [Current CI runs and short-lived artifacts](https://github.com/washka20/atlas/actions/workflows/ci.yml)
+- [Current CI runs and short-lived artifacts](https://github.com/washka20-atlas/atlas/actions/workflows/ci.yml)
 
 The Linux lifecycle smoke test installs and stops system services on a disposable runner. It is intentionally restricted to GitHub-hosted Linux machines. Use `make doctor` for a local preflight and follow the installation guide on a dedicated host.

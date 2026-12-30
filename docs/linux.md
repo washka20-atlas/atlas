@@ -20,7 +20,7 @@ If installation fails, use `make logs` and the troubleshooting table before atte
 
 ### Platform coverage
 
-All ten Linux installation jobs passed in [GitHub Actions run 51958756939](https://github.com/washka20/atlas/actions/runs/51958756939) at [revision 0f38466](https://github.com/washka20/atlas/commit/0f384662791adced1f4f3ecd86e3a75106b0616a). Each job used a clean runner with the required packages already available.
+All ten Linux installation jobs passed in [GitHub Actions run 51958756939](https://github.com/washka20-atlas/atlas/actions/runs/51958756939) at [revision 0f38466](https://github.com/washka20-atlas/atlas/commit/0f384662791adced1f4f3ecd86e3a75106b0616a). Each job used a clean runner with the required packages already available.
 
 | Distribution | Architecture | Docker + Caddy | Docker + external | Native + Caddy | Native + external |
 |---|---|---|---|---|---|
@@ -311,7 +311,7 @@ After a scheduled reboot, repeat `make status` and the two-way edit check. Manag
 3. Run `make start` and `make status`. From the trusted owner device, verify project contents and access. Reinvite only current participants.
 4. For a real recovery, stop the old instance, check TLS, then switch clients to the recovered server. Prevent concurrent writes to both instances.
 
-Recovery preserves the owner and the backed-up journal. It removes all other device credentials, clears invitations, pending requests, and leases, and advances the epoch of each project. A member revoked after the backup cannot use the old credentials to reconnect. The archive cannot restore later edits or client decryption keys. See the [relay protocol](https://github.com/washka20/atlas/blob/main/server/PROTOCOL.md) for recovery details.
+Recovery preserves the owner and the backed-up journal. It removes all other device credentials, clears invitations, pending requests, and leases, and advances the epoch of each project. A member revoked after the backup cannot use the old credentials to reconnect. The archive cannot restore later edits or client decryption keys. See the [relay protocol](https://github.com/washka20-atlas/atlas/blob/main/server/PROTOCOL.md) for recovery details.
 
 ### Troubleshooting
 

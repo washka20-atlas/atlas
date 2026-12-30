@@ -6,7 +6,7 @@ All traffic stayed on loopback. These measurements isolate application overhead.
 
 ## Reproducible sample
 
-Measured on 26 December 2026 using [the application source](https://github.com/washka20/atlas/commit/c1b6a9ae5dc47d41f9090410b417f867fef84a4d), Darwin arm64 and Chromium `159.0.8154.113`. The [full aggregate](measurements.json) records the source fingerprint and results in both directions. The input snapshot did not change during the run.
+Measured on 26 December 2026 using [the application source](https://github.com/washka20-atlas/atlas/commit/c1b6a9ae5dc47d41f9090410b417f867fef84a4d), Darwin arm64 and Chromium `159.0.8154.113`. The [full aggregate](measurements.json) records the source fingerprint and results in both directions. The input snapshot did not change during the run.
 
 Values below show **median / p95 in milliseconds**, measured cumulatively from the start of each operation. Each mode used 40 short messages and 20 file updates. The file test ran separately, with the browser closed.
 

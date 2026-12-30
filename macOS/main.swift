@@ -1109,7 +1109,7 @@ final class AtlasWindow: NSWindowController, NSWindowDelegate, NSToolbarDelegate
         guard message.frameInfo.isMainFrame, let url = message.frameInfo.request.url, local(url) else { return }
         if message.name == "atlasIssue", let body = message.body as? String {
             guard !isTesting, body.utf8.count <= 1600, body.hasPrefix("## Steps to reproduce\n"),
-                  var draft = URLComponents(string: "https://github.com/washka20/atlas/issues/new") else { return }
+                  var draft = URLComponents(string: "https://github.com/washka20-atlas/atlas/issues/new") else { return }
             draft.queryItems = [URLQueryItem(name:"body", value:body)]
             draft.percentEncodedQuery = draft.percentEncodedQuery?.replacingOccurrences(of:"+", with:"%2B")
             if let url = draft.url, !NSWorkspace.shared.open(url) {

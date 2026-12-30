@@ -16,7 +16,10 @@ from xml.etree import ElementTree as ET
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / 'macOS'
 ACCOUNT = 'local.artifactcanvas.Atlas.release'
-RELEASES = 'https://github.com/washka20/atlas/releases'
+REPOSITORY = 'https://github.com/washka20-atlas/atlas'
+RELEASES = REPOSITORY + '/releases'
+# Older Atlas versions compare the signed DMG URL byte for byte.
+ENCLOSURE_BASE = 'https://github.com/washka20/atlas/releases'
 ARCHS = ('arm64', 'x86_64')
 SPARKLE = 'http://www.andymatuschak.org/xml-namespaces/sparkle'
 ATLAS = 'https://github.com/washka20/atlas'
@@ -51,7 +54,7 @@ def filename(version, arch):
 def appcast(data, info, arch, size, signature, published):
     require(len(b64decode(signature, validate=True)) == 64 and size > 0, 'Invalid archive signature or size')
     version = data['version']
-    base = f'{RELEASES}/download/v{version}'
+    base = f'{ENCLOSURE_BASE}/download/v{version}'
     rss = ET.Element('rss', version='2.0')
     channel = ET.SubElement(rss,'channel')
     ET.SubElement(channel,'title').text = 'Atlas for macOS'
@@ -76,7 +79,7 @@ def appcast(data, info, arch, size, signature, published):
 
 def github_notes(data):
     version = data['version']
-    main = f'https://github.com/washka20/atlas/blob/v{version}'
+    main = f'{REPOSITORY}/blob/v{version}'
     text = '\n'.join('- ' + item for item in data['en'])
     files = '\n'.join(f'| {name} | [{filename(version,arch)}]({RELEASES}/download/v{version}/{filename(version,arch)}) |'
                       for name,arch in zip(('Apple silicon', 'Intel'), ARCHS))

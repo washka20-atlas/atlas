@@ -7,7 +7,7 @@ private final class FixtureFeed: URLProtocol {
   override func stopLoading() {}
   override func startLoading() {
     let url = request.url!
-    precondition(url.deletingLastPathComponent().absoluteString=="https://github.com/washka20/atlas/releases/download/plugins-v1/")
+    precondition(url.deletingLastPathComponent().absoluteString=="https://github.com/washka20-atlas/atlas/releases/download/plugins-v1/")
     precondition(request.value(forHTTPHeaderField:"Authorization") == nil)
     let path=URL(fileURLWithPath:CommandLine.arguments[1]).appendingPathComponent("Release").appendingPathComponent(url.lastPathComponent)
     guard let data=try? Data(contentsOf:path) else {
