@@ -222,9 +222,21 @@ class Jobs(unittest.TestCase):
         self.wait(lambda s:len(s['jobs'])==25 and all(j['state']=='permission' for j in s['jobs']))
         self.api('ask',board=self.board,models=self.models[1:],text='Allowed')
         self.wait(lambda s:any(j['state']=='completed' for j in s['jobs']))
-        self.client.api('library-meta?id='+self.board,{'trashed':True})
+        marker='library-meta?id='+self.board
+        rev=self.client.api(marker)['rev']
+        with self.assertRaises(HTTPError) as rejected:
+            self.client.api(marker,{'trashed':True})
+        self.assertEqual(rejected.exception.code,409)
+        self.assertEqual(sum(j['state']=='permission' for j in self.state()['jobs']),25)
+        with self.assertRaises(HTTPError):
+            self.client.api(marker,dict(trashed=True,expectedRev=rev,confirmStop='different'))
+        self.client.api(marker,dict(trashed=True,expectedRev=rev,confirmStop=self.board))
         self.assertTrue(all(j['finished'] for j in self.state()['jobs']))
-        self.client.api('library-meta?id='+self.board,{'trashed':False})
+        with self.assertRaises(HTTPError) as stale:
+            self.client.api(marker,dict(trashed=False,expectedRev=rev))
+        self.assertEqual(stale.exception.code,409)
+        self.assertTrue(self.client.api(marker)['value']['trashed'])
+        self.client.api(marker,{'trashed':False})
         self.api('ask',board=self.board,models=self.models[1:],text='Available again')
         self.wait(lambda s:sum(j['state']=='completed' for j in s['jobs'])==2)
         self.assertEqual(len(self.service.calls),2)

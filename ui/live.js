@@ -15,6 +15,7 @@ window.createAtlasLive=function(ui,{options,tool,editable,drawVotes,refreshBallo
   const api=(action,body={})=>ui.call(action,{board:current(),...body});
   const activity=window.createCanvasActivity(ui,{layer,options,tool,open,thread,previewChange,followChange:()=>card&&jobs(card)});
   const resize=new ResizeObserver(entries=>{
+    if(card&&entries.some(e=>e.target===stage))card.fitInput?.();
     if(card&&entries.some(e=>e.target===card.feed)){
       const feed=card.feed;
       card.width=feed.clientWidth;card.height=feed.clientHeight;
@@ -184,6 +185,15 @@ window.createAtlasLive=function(ui,{options,tool,editable,drawVotes,refreshBallo
     body.append(input,controls);
     form.append(body,advice,error);c.panel.append(form);
     c.picker=ui.bindMentions(input);c.form=form;c.input=input;c.placement=placement;
+    const direct=window.createAtlasMentionActions(ui,input,c.picker,{
+      source:()=>card===c&&!c.sending&&!c.resolving&&!c.closed&&editable()&&{
+        anchor:c.anchor,thread:c.id,root:!c.id&&!c.note,note:!c.id?c.note?.id:undefined
+      },
+      more:()=>askNow(null,'reply'),settled:()=>{if(card===c)refresh();},
+      async sent(result,original){await submitted(result,original);await ui.updateBoard();}
+    });
+    c.helper=direct;
+    body.append(direct.node);
     const draftKey=()=>'atlas-pin-draft:'+JSON.stringify([current(),c.id||c.note?.id||[c.anchor.id,c.anchor.selector,c.anchor.version]]);
     let key=draftKey();
     c.bind=id=>{
@@ -193,17 +203,22 @@ window.createAtlasLive=function(ui,{options,tool,editable,drawVotes,refreshBallo
       key=draftKey();refresh();
     };
     try{input.value=sessionStorage.getItem(key)||'';}catch{}
-    function refresh(){
+    c.fitInput=()=>{
       input.style.height='auto';
       input.style.height=input.scrollHeight+'px';
+      if(controls.hidden&&document.activeElement===input)c.panel.scrollTop=c.panel.scrollHeight;
+    };
+    function refresh(){
       const pick=c.picker.read();
       const helper=window.atlasScope.services.ask&&!!(pick.targets.length||pick.ambiguous);
+      controls.hidden=direct.refresh();
+      c.fitInput();
       mention.hidden=!window.atlasScope.services.ask&&!(window.atlasScope.services.team&&state.room?.peer);
       input.placeholder=c.id||c.note?'Ответить в ветке…':'Написать комментарий…';
       const title=helper?(pick.targets.length>1?'Запустить двоих':'Проверить запрос'):c.id||c.note?'Ответить':'Оставить комментарий';
       send.setAttribute('aria-label',title);send.title=title;
       label.textContent=title;ask.hidden=helper||!window.atlasScope.services.ask;
-      label.hidden=placement.hidden=!helper;arrow.toggleAttribute('hidden',helper);
+      label.hidden=placement.hidden=!helper||controls.hidden;arrow.toggleAttribute('hidden',helper);
       placement.onchange();
       send.disabled=!!c.sending||!input.value.trim();
       error.hidden=true;
@@ -230,20 +245,21 @@ window.createAtlasLive=function(ui,{options,tool,editable,drawVotes,refreshBallo
       await read(c);
       if(card===c){activity.sync();input.focus({preventScroll:true});}
     }
-    function askNow(model){
-      if(card!==c||c.sending||c.resolving||c.closed||!editable())return;
+    function askNow(model,action=placement.value){
+      if(card!==c||c.sending||direct.busy()||c.resolving||c.closed||!editable())return;
       const pick=c.picker.read(),original=input.value;
       const targets=model?[model]:pick.targets;
       const text=pick.text||(!original.trim()?(c.note?.text||c.first?.text||''):'');
       return ui.ask({...pick,targets,model:targets.length===1?targets[0]:undefined,text,
-        anchor:c.anchor,thread:c.id,placement:placement.value,root:!c.id&&!c.note,
+        anchor:c.anchor,thread:c.id,placement:action,root:!c.id&&!c.note,
         note:!c.id?c.note?.id:undefined,onSent:result=>submitted(result,original)});
     }
     c.ask=askNow;
     form.onsubmit=async e=>{
       e.preventDefault();
       const original=input.value;
-      if(c.sending||c.resolving||c.closed||!original.trim()||!editable())return;
+      if(c.sending||direct.busy()||c.resolving||c.closed||!original.trim()||!editable())return;
+      if(!direct.node.hidden)return direct.focus();
       const pick=c.picker.read();
       if(pick.targets.length||pick.ambiguous)return askNow();
       c.sending=true;send.disabled=true;
@@ -408,7 +424,7 @@ window.createAtlasLive=function(ui,{options,tool,editable,drawVotes,refreshBallo
     }
   }
   async function toggle(c){
-    if(c!==card||!editable()||c.sending||c.resolving)return;
+    if(c!==card||!editable()||c.sending||c.helper.busy()||c.resolving)return;
     const board=current(),resolution=c.closed?'open':'closed';
     c.resolving=true;
     try{
@@ -515,11 +531,13 @@ window.createAtlasLive=function(ui,{options,tool,editable,drawVotes,refreshBallo
   }
   function update(next){
     const changed=state?.board!==next.board;
+    const modelsChanged=JSON.stringify(state?.models)!==JSON.stringify(next?.models);
     state=next;
     if(changed||!window.atlasScope.available(state.room||state))close();
     activity.update(state);
     const c=card;
     if(!c||!canvas)return;
+    if(modelsChanged)c.refresh();
     jobs(c);
     const inplace=c.placement.querySelector('[value=inplace]');
     if(inplace)inplace.disabled=!state.inplace;
@@ -551,7 +569,7 @@ window.createAtlasLive=function(ui,{options,tool,editable,drawVotes,refreshBallo
   },true);
   addEventListener('atlas-language',()=>{
     if(!card)return;
-    card.jobsKey='';render(card);refreshBallots(true);
+    card.jobsKey='';card.refresh();render(card);refreshBallots(true);
   });
   addEventListener('pagehide',()=>close());
   document.addEventListener('visibilitychange',layout);

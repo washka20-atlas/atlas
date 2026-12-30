@@ -39,7 +39,12 @@ async function shot(page,id) {
   }
 }
 
+async function extras(root) {
+  const more=root.locator('.aq-more summary');
+  if(await more.count())await more.click();
+}
 async function startBatch(p,root,question) {
+  await extras(root);
   await button(root,'Выбрать проекты для разбора').click();
   const dialog=p.getByRole('dialog',{name:'Параллельный разбор'});
   await dialog.getByLabel('Вопрос для проектов').fill(question);
@@ -124,8 +129,10 @@ async function startBatch(p,root,question) {
     assert.equal(calls.length,10);
     assert.ok(prompts.slice(5).every(content=>content.includes('Проверить роль')&&!content.includes('Сравним обе версии')));
     const rejected=tasks.getByRole('button',{name:/Шлюз.*Нет согласия/});
+    const rejectedButton=await rejected.elementHandle();
     await rejected.click();
     await tasks.getByText('Не хватает причины',{exact:true}).waitFor();
+    assert.ok(await rejectedButton.evaluate(btn=>btn.isConnected&&btn.getAttribute('aria-pressed')==='true'));
     await tasks.getByText('Черновик без подтверждения',{exact:true}).waitFor();
     await tasks.getByRole('button',{name:/Пульс.*Общий ответ ИИ/}).click();
     await tasks.getByText(firstOpinion,{exact:true}).waitFor();
@@ -193,7 +200,7 @@ async function startBatch(p,root,question) {
     await button(p,'К задаче').click();
     await tasks.getByRole('heading',{name:'Нужен ли доступ'}).waitFor();
     assert.equal(await otherRequest.getAttribute('aria-pressed'),'true');
-    await button(tasks,'История').click();
+    await extras(tasks);await button(tasks,'История').click();
     const history=p.getByRole('dialog',{name:'История заданий'});
     await history.getByRole('button',{name:/Нужен ли доступ/}).click();
     await p.getByRole('dialog',{name:'Задание',exact:true}).waitFor();
@@ -227,16 +234,19 @@ async function startBatch(p,root,question) {
     await en.locator('#mode-jobs').click();
     await english.getByText(firstOpinion,{exact:true}).waitFor();
     assert.equal(await button(english,'Undecided').getAttribute('aria-pressed'),'true');
-    await button(english,'History').click();
+    await extras(english);
+    await english.locator('.aq-more summary').press('Escape');
+    assert.ok(await button(english,'History').isHidden());
+    await extras(english);await button(english,'History').click();
     await en.getByRole('dialog',{name:'Task history'}).waitFor();
     await en.keyboard.press('Escape');
-    await button(english,'Choose projects to review').click();
+    await extras(english);await button(english,'Choose projects to review').click();
     await en.getByRole('dialog',{name:'Parallel review'}).getByText('Maximum calls: 1',{exact:true}).waitFor();
     await en.keyboard.press('Escape');
     await en.close();
     await p.setViewportSize({width:1150,height:800});
     const questionPair='Проверить оба проекта';
-    await button(tasks,'Выбрать проекты для разбора').click();
+    await extras(tasks);await button(tasks,'Выбрать проекты для разбора').click();
     await batch.getByLabel('Вопрос для проектов').fill(questionPair);
     await batch.getByLabel('Пульс',{exact:true}).check();
     await batch.getByLabel('Формат').selectOption('both');

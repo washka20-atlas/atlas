@@ -206,6 +206,7 @@ html[data-comment-style=warm] .live-submit:has(span[hidden]){border-radius:50%}
 }
 @media(max-height:560px){
   .live-thread .live-results{display:block;max-height:24dvh;overflow:auto;scrollbar-width:thin}
+  .live-thread:has(.at-helper:not([hidden])) .live-results:has(> :not([hidden])){flex-shrink:1;min-height:36px}
   .live-thread .live-feed{min-height:52px;padding-block:6px}
   .live-thread .live-compose textarea{max-height:50px}
   .live-thread .live-head{padding-block:5px}
@@ -219,6 +220,7 @@ html[data-comment-style=warm] .live-submit:has(span[hidden]){border-radius:50%}
   .live-thread .live-head{padding-block:2px}
   .live-thread .live-composer{padding:4px 8px 6px}
   .live-thread .live-compose{display:flex;align-items:center;padding:3px 5px}
+  .live-thread .live-compose:has(.at-helper:not([hidden])){display:grid}
   .live-thread .live-compose textarea{flex:1;min-width:60px;max-height:30px}
   .live-thread .live-compose .live-action{font-size:0;gap:0}
   .live-thread .live-actions{min-width:0}

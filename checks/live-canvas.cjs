@@ -85,11 +85,21 @@ async function place(p){
 async function submit(p,prompt,mode='beside'){
   const card=p.locator('.live-thread');
   await card.locator('textarea').fill(prompt);
-  const type=card.locator('select.live-placement');
-  if(mode==='beside')assert.equal(await type.inputValue(),'beside');
-  else await type.selectOption(mode);
-  await card.locator('.live-submit').click();
+  if(mode==='reply'){
+    await button(card,'Сделать вариант').waitFor();
+    await shot(p,'direct-live');
+    await button(card,'Ответить').click();
+    assert.equal(await p.getByRole('dialog').count(),0);
+    return;
+  }
   const dialog=p.locator('.at-ask');
+  if(mode==='inplace'){
+    await button(card,'Ещё').click();
+    await dialog.getByLabel('Действие',{exact:true}).selectOption(mode);
+  }else{
+    assert.equal(await card.locator('select.live-placement').inputValue(),'beside');
+    await card.locator('.live-submit').click();
+  }
   await dialog.waitFor();
   assert.equal(await dialog.getByLabel('Действие',{exact:true}).inputValue(),mode==='beside'?'variant':mode);
   await button(dialog,'Проверить запрос').click();
@@ -413,8 +423,47 @@ async function scenario(p,q,a,b,board,control){
     }
     await scenario(p,q,a,b,board,{finish});
     await reviewNote(p,a,id);
-    assert.deepEqual(errors,[]);
     assert.equal(calls.length,4);
+    await button(p.locator('.live-thread'),'Закрыть окно').click();
+    const previous=await a.team('state',{board:id});
+    const writer=previous.models.find(m=>m.model==='writer');
+    await a.team('permission',{board:id,model:writer.id,policy:{reply:'allow',variant:'allow'}});
+    if(await p.locator('#navtoggle').getAttribute('aria-expanded')==='true')await p.locator('#navtoggle').click();
+    await p.locator('#fit').click();
+    await p.waitForFunction(()=>!document.getElementById('world').getAnimations().length);
+    await place(p);
+    const card=p.locator('.live-thread');
+    await card.getByRole('textbox',{name:'Комментарий',exact:true}).fill('@Дизайнер Достаточно ли заметна цена?');
+    await button(card,'Ответить').waitFor();
+    await p.setViewportSize({width:320,height:500});
+    const choice=button(card,'Сделать вариант');
+    await choice.waitFor();
+    assert.ok(await card.evaluate(node=>node.scrollWidth<=node.clientWidth+1));
+    await shot(p,'quick-small');
+    await choice.click();
+    await card.getByText('Вариант готов',{exact:true}).waitFor();
+    const after=await a.team('state',{board:id});
+    const request=after.feed.find(e=>e.kind==='ask');
+    assert.equal(request.task,'variant');
+    assert.equal(request.placement,'beside');
+    assert.equal(after.jobs.length,previous.jobs.length+1);
+    assert.equal(after.pins.length,previous.pins.length+1);
+    assert.equal(after.feed.filter(e=>e.kind==='message'&&e.id===request.thread).length,1);
+    assert.equal(after.feed.filter(e=>e.kind==='ask'&&e.thread===request.thread).length,1);
+    assert.equal((await a.api('items?id='+id)).value.package.files['one.html'],original);
+    await card.getByRole('textbox').fill('@Дизайнер Another idea?');
+    await p.evaluate(()=>window.atlasLanguage.set('en'));
+    await button(card,'Reply').waitFor();
+    await button(card,'Create variant').waitFor();
+    await button(card,'More').waitFor();
+    await card.getByText('This Mac',{exact:true}).waitFor();
+    await p.waitForFunction(()=>[...document.querySelectorAll('.live-thread .at-helper button')].every(b=>{
+      const r=b.getBoundingClientRect();
+      return b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+    }));
+    await shot(p,'quick-en');
+    assert.deepEqual(errors,[]);
+    assert.equal(calls.length,5);
     console.log('PASS',engine,'thread, drafts, review note, remote reader and writer, isolated preview, joint vote, in-place recovery and project return');
   }catch(err){
     if(p)await shot(p,'live-failed').catch(()=>{});

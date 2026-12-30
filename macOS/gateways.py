@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 import certifi
+from direct import transport_binary
 
 from team_store import local, require, save_local
 
@@ -35,7 +36,7 @@ def public_report(value):
 
 def udp_probe(binary,stop):
     # A separate endpoint neither publishes an address nor requests a port mapping.
-    with subprocess.Popen([binary,'net-check'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+    with subprocess.Popen([transport_binary(binary),'net-check'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL,env={'PATH':'/usr/bin:/bin'}) as child:
         try:
             child.stdin.write(b'{"test":false}\n')

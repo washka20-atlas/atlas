@@ -31,7 +31,9 @@
 
 **Try it in a browser.** [Download the source](https://github.com/washka20/atlas/archive/refs/heads/main.zip), unzip it and open [examples/live.html](examples/live.html) in a browser. Run the stopwatch, change the quantity in the estimate, then return to the stopwatch. Both screens keep their state. The offline viewer needs no account, server or build step.
 
-**Work on a Mac.** Download [Apple silicon](https://github.com/washka20/atlas/releases/download/v0.4.6/Atlas-0.4.6-macOS-arm64.dmg) or [Intel](https://github.com/washka20/atlas/releases/download/v0.4.6/Atlas-0.4.6-macOS-x86_64.dmg) for macOS 14 and later. Drag Atlas to Applications, eject the disk image and open the installed copy. These builds are ad hoc signed and have no Apple notarization. See [installation and source builds](docs/macos.md).
+**Work on a Mac.** Choose the disk image for Apple silicon or Intel on the [latest stable release](https://github.com/washka20/atlas/releases/latest) for macOS 14 and later. Drag Atlas to Applications, eject the disk image and open the installed copy. These builds are ad hoc signed and have no Apple notarization. See [installation and source builds](docs/macos.md).
+
+**Get started in 0.5.1.** Choose **Create board** or **Open HTML**. Atlas downloads the required plugins and shared files from GitHub. Use **All plugins** to install, turn off or remove tools. Your projects stay on this Mac.
 
 **Stay up to date.** Starting with 0.2.0, Atlas checks the [latest stable release](https://github.com/washka20/atlas/releases/latest). From 0.4.3, you can also opt in to signed beta releases in **Settings → Updates**. Preview the changes, save your work and choose when to restart. The update button stays visible until you install the release. [How updates work](docs/updates.md)
 

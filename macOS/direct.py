@@ -19,6 +19,19 @@ START_TIMEOUT = 8
 STOP_TIMEOUT = 12
 
 
+def transport_binary(binary):
+    """Revalidate downloaded helpers before launching them, including after a hot install."""
+    database=os.environ.get('ATLAS_COMPONENT_PROFILE')
+    if not database:
+        return binary
+    result=subprocess.run([os.environ['ATLAS_TRUSTED_CORE'], database, 'components', 'path', 'team'],
+                          stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
+    if result.returncode or Path(binary) not in (Path(os.fsdecode(result.stdout).rstrip('\n')) / name
+                                                for name in ('atlas-sync','atlas-internet')):
+        raise OSError('Компонент связи повреждён. Скачайте его заново в разделе «Плагины».')
+    return binary
+
+
 def _private(address):
     return getattr(address, "scope_id", None) is None and any(address in network for network in PRIVATE)
 
@@ -122,7 +135,7 @@ class Direct:
 
     def _command(self, name):
         return subprocess.run(
-            [self._binary, name], stdin=subprocess.DEVNULL, capture_output=True,
+            [transport_binary(self._binary), name], stdin=subprocess.DEVNULL, capture_output=True,
             env=self._env, timeout=4, cwd=self._root,
         )
 
@@ -146,7 +159,7 @@ class Direct:
                     "ATLAS_TLS_CERT": str(cert), "ATLAS_TLS_KEY": str(cert),
                 }
                 self._process = subprocess.Popen(
-                    [self._binary, "serve"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                    [transport_binary(self._binary), "serve"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL, env=self._env, cwd=self._root,
                 )
                 atexit.register(self.stop)

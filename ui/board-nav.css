@@ -134,7 +134,13 @@ body.presenting .board-edge,.review-dialog [hidden],#stage .board-edge[hidden]{d
 .review-entry small{color:var(--ws-muted);font-size:12px}
 .review-dialog .review-list{max-height:none;overflow:visible}
 .review-dialog:has(.review-threads) footer{flex-wrap:wrap;gap:6px;position:sticky;bottom:-20px;padding:14px 0;background:var(--surface);margin:5px 0 -12px}
-.review-dialog .review-legacy{margin-right:auto;order:-1}
+.review-options{align-items:flex-start;flex-wrap:wrap}
+.review-extra{margin-inline-start:auto;text-align:right}
+.review-extra summary{display:inline-flex;align-items:center;min-height:30px;padding:4px 10px;color:var(--ws-muted);border-radius:8px;cursor:pointer}
+.review-extra summary::after{content:"⌄";margin-left:6px}
+.review-extra summary:hover,.review-extra[open] summary{background:var(--ws-field);color:var(--ink)}
+.review-extra button{display:block;width:100%;text-align:right;padding:6px 10px}
+.review-extra button[hidden]{display:none}
 #stage .review-pin{transform:translate(5%,-105%) scale(var(--read-scale,1));transform-origin:bottom left}
 #stage .review-pin.is-closed{background:var(--ws-mint-bg);color:var(--ws-mint)}
 [data-comment-style=warm] #stage .ws-point:not(.is-closed,.is-past){background:#b5532c;color:#fff4e9;border-color:#fff8f1;box-shadow:0 2px 6px #54280c40,0 0 0 2px #c47447}

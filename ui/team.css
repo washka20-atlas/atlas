@@ -258,3 +258,21 @@ body[data-mode] .at-option .at-avatar.at-peer-model{background:var(--ws-mint-bg)
 body.team-readonly :is(.variant,.rename-page,#add,#addPage,#menuVariant,#moveScreen,#removeScreen,#undoLayout,#reflow,#askSelection,#teamInvite,.choose-primary,#saveVersion,.review-dialog footer button.primary){display:none!important}
 body.team-readonly .card .handle{cursor:pointer}
 body.team-readonly .at-inspector .at-row:last-child .at-primary{display:none}
+
+.at-helper{display:grid;gap:7px;min-width:0}
+.at-helper-info,.at-helper-actions{display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0}
+.at-helper-info{font-size:12px;line-height:1.35;color:var(--ws-muted);gap:2px 6px;overflow-wrap:anywhere}
+.at-helper-info strong{max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--ws-ink)}
+.at-helper-info span:last-child{flex-basis:100%}
+:is(.team-panel,.live-compose) .at-helper-actions button{min-height:31px;padding:5px 8px;font-size:12.5px;font-weight:550;border-radius:8px;line-height:1.3}
+:is(.team-panel,.live-compose) .at-helper-actions button:is(:first-child,:last-child){color:var(--ws-muted);padding-inline:4px}
+:is(.team-panel,.live-compose) .at-helper-actions button:first-child{font-size:16px}
+:is(.team-panel,.live-compose) .at-helper-actions button:last-child{margin-left:auto}
+:is(.team-panel,.live-compose) .at-helper-actions button.at-helper-choice{background:var(--ws-tint);color:var(--ws-accent)}
+:is(.team-panel,.live-compose) .at-helper-actions button:hover:enabled{color:var(--ws-surface);background:var(--ws-accent)}
+@media(max-width:375px){
+  .at-helper-actions{gap:3px}
+  :is(.team-panel,.live-compose) .at-helper-actions button.at-helper-choice{padding-inline:5px;font-size:12px}
+}
+.at-helper .at-problem{overflow-wrap:anywhere;color:var(--at-danger)}
+.team-dialog.at-once>p{max-height:18vh;overflow:auto;white-space:pre-wrap}

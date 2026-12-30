@@ -1,18 +1,16 @@
 {
-  "version": "0.5.0",
-  "build": 20,
+  "version": "0.5.1",
+  "build": 21,
   "en": [
-    "Switch plugins on or off without restarting Atlas. Open boards, live HTML forms, drafts, and the library keep their place.",
-    "Data Sync shows whether your latest changes are saved locally, accepted by the service or applied on the other Mac. Compatible peers also report download progress and pauses.",
-    "Manage the library, canvas, standalone HTML and optional services in Plugins. Turning a service off keeps its data.",
-    "Export one screen, a selection, a page or the entire board to HTML.",
-    "Atlas saves a local recovery snapshot before upgrading an existing library."
+    "Choose Create board or Open HTML. Atlas downloads the plugins and shared files required for that action from GitHub.",
+    "Turn off or remove plugins and keep your documents on this Mac. When upgrading from 0.5.0, you can download the files needed by your previous plugins.",
+    "Mention an assistant on a screen and choose Reply or Create variant. More offers other actions.",
+    "Undo a rename, move to Trash or plugin switch."
   ],
   "ru": [
-    "Переключайте плагины без перезапуска Атласа. Открытые доски, ввод в HTML, черновики и поиск в библиотеке сохраняются.",
-    "В окне «Обмен данными» видно, где находятся последние правки. Второй Mac может подтвердить применение изменений, показать ход загрузки или сообщить о паузе.",
-    "В разделе «Плагины» можно выбрать библиотеку, холст, просмотр HTML и дополнительные службы. При отключении данные сохраняются.",
-    "В HTML можно выгрузить экран, выделение, страницу или всю доску.",
-    "Перед переходом на новую версию Атлас сохраняет локальную копию существующей библиотеки для восстановления."
+    "Нажмите «Создать доску» или «Открыть HTML». Атлас скачает с GitHub только нужные для этой задачи плагины и общие файлы.",
+    "Плагины можно выключить или удалить. Документы останутся на этом Mac. При обновлении с 0.5.0 Атлас предложит скачать файлы для прежнего набора плагинов.",
+    "Упомяните помощника в комментарии к экрану и выберите «Ответить» или «Сделать вариант». Остальные действия доступны в меню «Ещё».",
+    "В библиотеке можно отменить переименование и перемещение в корзину. Отменить можно и переключение плагинов."
   ]
 }

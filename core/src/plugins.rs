@@ -209,9 +209,22 @@ struct Item {
     signature: Vec<u8>,
 }
 type Catalog = BTreeMap<String, Item>;
-fn validated(bytes: &[u8], signature: &[u8], sandbox: bool) -> Result<(Package, String)> {
+fn validated(
+    bytes: &[u8],
+    signature: &[u8],
+    sandbox: bool,
+    registry: Option<&Connection>,
+) -> Result<(Package, String)> {
     let hash = format!("{:x}", Sha256::digest(bytes));
-    let pinned = builtins().find(|(_, digest)| *digest == Some(hash.as_str()));
+    let mut pinned = builtins()
+        .find(|(_, digest)| *digest == Some(hash.as_str()))
+        .map(|(id, _)| id);
+    if pinned.is_none()
+        && signature.is_empty()
+        && let Some(db) = registry
+    {
+        pinned = updates::legacy_pin(db, &hash)?;
+    }
     verify(
         bytes,
         signature,
@@ -219,7 +232,7 @@ fn validated(bytes: &[u8], signature: &[u8], sandbox: bool) -> Result<(Package, 
         option_env!("ATLAS_PLUGIN_PUBLIC_KEY"),
     )?;
     let package = Package::parse(bytes)?;
-    if let Some((id, _)) = pinned
+    if let Some(id) = pinned
         && id != package.manifest.id
     {
         return Err("Подмена ID встроенного пакета".into());
@@ -231,8 +244,13 @@ fn validated(bytes: &[u8], signature: &[u8], sandbox: bool) -> Result<(Package, 
     Ok((package, hash))
 }
 
-fn item(bytes: Vec<u8>, signature: Vec<u8>, sandbox: bool) -> Result<Item> {
-    let (package, hash) = validated(&bytes, &signature, sandbox)?;
+fn item(
+    bytes: Vec<u8>,
+    signature: Vec<u8>,
+    sandbox: bool,
+    registry: Option<&Connection>,
+) -> Result<Item> {
+    let (package, hash) = validated(&bytes, &signature, sandbox, registry)?;
     Ok(Item {
         manifest: package.manifest,
         size: bytes.len(),
@@ -272,7 +290,7 @@ fn catalog(db: &Connection, dir: Option<&Path>, sandbox: bool) -> Result<(Catalo
             return Err("Превышен размер реестра".into());
         }
         let id: String = row.get(0)?;
-        match item(row.get(1)?, row.get(2)?, sandbox) {
+        match item(row.get(1)?, row.get(2)?, sandbox, Some(db)) {
             Ok(mut p) if p.manifest.id == id => {
                 if updates::revoked(db, &p.hash)? {
                     errors.push(format!("Пакет {id} отозван"));
@@ -327,7 +345,7 @@ fn catalog(db: &Connection, dir: Option<&Path>, sandbox: bool) -> Result<(Catalo
                 } else {
                     Vec::new()
                 };
-                item(bounded_file(&path, MAX_PACKAGE)?, signature, sandbox)
+                item(bounded_file(&path, MAX_PACKAGE)?, signature, sandbox, None)
             };
             match read() {
                 Ok(p) => {
@@ -461,8 +479,13 @@ enum Action {
     CheckPackage {
         hash: String,
     },
+    DiscardDownloads {
+        hashes: Vec<String>,
+    },
     Update {
         approved: BTreeMap<String, String>,
+        #[serde(default)]
+        enable: Vec<String>,
     },
     Rollback {
         id: String,
@@ -487,6 +510,13 @@ enum Action {
     DisableAll,
     Remove {
         id: String,
+        #[serde(default)]
+        erase: bool,
+        confirm: Option<String>,
+    },
+    RemoveAll {
+        confirm: String,
+        erase: bool,
     },
     Erase {
         id: String,
@@ -573,6 +603,7 @@ fn installed_handler(
             row.get_ref(0)?.as_blob()?,
             row.get_ref(1)?.as_blob()?,
             sandbox,
+            Some(db),
         )
         && payload.manifest.id == id
         && !updates::revoked(db, &hash)?
@@ -639,8 +670,17 @@ fn execute(db: &Connection, path: &Path, sandbox: bool, action: Action) -> Resul
             return Ok(Value::Null);
         }
         CheckPackage { hash } => return updates::check(db, &stage, hash),
-        Update { approved } => return updates::apply(db, &stage, approved, sandbox),
-        Rollback { id } => return updates::rollback(db, id, sandbox),
+        DiscardDownloads { hashes } => return updates::discard(&stage, hashes),
+        Update { approved, enable } => {
+            return updates::apply(db, &stage, approved, enable, sandbox);
+        }
+        Rollback { id } => return updates::rollback(db, &stage, id, sandbox),
+        RemoveAll { confirm, erase } => {
+            if confirm != "all" {
+                return Err("Удаление всех плагинов не подтверждено".into());
+            }
+            return updates::remove(db, &stage, None, *erase);
+        }
         _ => (),
     }
     if let Inspect {
@@ -651,7 +691,6 @@ fn execute(db: &Connection, path: &Path, sandbox: bool, action: Action) -> Resul
     {
         return Ok(json!(selection(path, document, screen, revision)?));
     }
-    let remove = matches!(action, Remove { .. });
     if matches!(action, DisableAll) {
         db.execute("UPDATE packages SET enabled=0", [])?;
         return Ok(Value::Null);
@@ -659,9 +698,21 @@ fn execute(db: &Connection, path: &Path, sandbox: bool, action: Action) -> Resul
     let dir = path.parent().ok_or("Нет профиля")?.join("PluginCatalog");
     let installed_only = matches!(
         action,
-        Prepare { .. } | Complete { .. } | ArtifactPanel | RememberArtifact { .. }
+        Prepare { .. }
+            | Complete { .. }
+            | ArtifactPanel
+            | RememberArtifact { .. }
+            | Disable { .. }
+            | Remove { .. }
     );
     let (items, errors) = catalog(db, (!installed_only).then_some(dir.as_path()), sandbox)?;
+    if let Disable { id } | Remove { id, .. } = &action
+        && let Some(p) = items
+            .values()
+            .find(|p| p.enabled && p.manifest.dependencies.contains(id))
+    {
+        return Err(format!("Сначала выключите «{}»", p.manifest.name).into());
+    }
     match action {
         Catalog => {
             let mut query = db.prepare("SELECT id FROM preferences ORDER BY id")?;
@@ -727,23 +778,17 @@ fn execute(db: &Connection, path: &Path, sandbox: bool, action: Action) -> Resul
             }
             Ok(Value::Null)
         }
-        Disable { id } | Remove { id } => {
-            if let Some(p) = items
-                .values()
-                .find(|p| p.enabled && p.manifest.dependencies.contains(&id))
-            {
-                return Err(format!("Сначала выключите «{}»", p.manifest.name).into());
-            }
-            let sql = if remove {
-                db.execute("DELETE FROM previous_packages WHERE id=?", [&id])?;
-                "DELETE FROM packages WHERE id=?"
-            } else {
-                "UPDATE packages SET enabled=0 WHERE id=?"
-            };
-            if db.execute(sql, [id])? != 1 {
+        Disable { id } => {
+            if db.execute("UPDATE packages SET enabled=0 WHERE id=?", [id])? != 1 {
                 return Err("Пакет не установлен".into());
             }
             Ok(Value::Null)
+        }
+        Remove { id, erase, confirm } => {
+            if !valid_id(&id) || confirm.as_ref() != erase.then_some(&id) {
+                return Err("Удаление данных не подтверждено".into());
+            }
+            updates::remove(db, &stage, Some(&id), erase)
         }
         Erase { id, confirm } => {
             if id != confirm || !valid_id(&id) {
@@ -807,6 +852,7 @@ fn execute(db: &Connection, path: &Path, sandbox: bool, action: Action) -> Resul
             }
         }
         DisableAll
+        | RemoveAll { .. }
         | CanvasStatus
         | CanvasPanel
         | LibraryStatus
@@ -818,6 +864,7 @@ fn execute(db: &Connection, path: &Path, sandbox: bool, action: Action) -> Resul
         | RefreshIndex
         | Channel { .. }
         | CheckPackage { .. }
+        | DiscardDownloads { .. }
         | Update { .. }
         | Rollback { .. } => unreachable!(),
     }
@@ -837,24 +884,24 @@ fn sandbox(path: &Path) -> bool {
         return false;
     }
     // Foundation and Python may return /var and /private/var for the same macOS profile.
-    if path.file_name() != Some("library.sqlite3".as_ref())
-        || path
+    path.file_name() == Some("library.sqlite3".as_ref())
+        && path
             .parent()
             .and_then(|dir| dir.canonicalize().ok())
             .as_ref()
-            != Some(&real)
-        || path.is_symlink()
-    {
-        return false;
-    }
+            == Some(&real)
+        && !linked_database(path)
+}
+
+fn linked_database(path: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         if path.metadata().is_ok_and(|m| m.nlink() != 1) {
-            return false;
+            return true;
         }
     }
-    true
+    path.is_symlink()
 }
 
 pub fn dispatch(path: &Path) -> Result<()> {
@@ -872,7 +919,7 @@ pub fn dispatch(path: &Path) -> Result<()> {
     } else {
         "Plugins.sqlite3"
     });
-    if registry.is_symlink() {
+    if linked_database(&registry) {
         return Err("Недопустимый путь к реестру".into());
     }
     let mut db = Connection::open(registry)?;
@@ -885,7 +932,8 @@ pub fn dispatch(path: &Path) -> Result<()> {
     Ok(())
 }
 
-const SCHEMA:&str="CREATE TABLE IF NOT EXISTS packages(id TEXT PRIMARY KEY,package BLOB NOT NULL,signature BLOB NOT NULL,enabled INTEGER NOT NULL);
+const SCHEMA:&str="PRAGMA secure_delete=ON;
+CREATE TABLE IF NOT EXISTS packages(id TEXT PRIMARY KEY,package BLOB NOT NULL,signature BLOB NOT NULL,enabled INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS preferences(id TEXT PRIMARY KEY,last_command TEXT NOT NULL);";
 
 #[cfg(test)]
@@ -902,7 +950,7 @@ mod tests {
                 "commands":[],"panel":"service"},"js":"","css":""});
             let bytes = serde_json::to_vec(&pkg).unwrap();
             assert!(Package::parse(&bytes).is_ok());
-            assert!(validated(&bytes, &[], true).is_err());
+            assert!(validated(&bytes, &[], true, None).is_err());
             pkg["manifest"]["permissions"] = json!(["selection.read"]);
             assert!(Package::parse(&serde_json::to_vec(&pkg).unwrap()).is_err());
             pkg["manifest"]["id"] = json!("atlas.unlisted");
@@ -933,7 +981,7 @@ mod tests {
         let mut pkg = json!({"manifest":{"id":"a.panel","name":"Panel","version":"0.1.0","api":1,
           "dataVersion":1,"permissions":["selection.read"],"dependencies":["a.base"],
           "commands":[{"id":"a.open","title":"Open"}],"panel":"selection"},"js":"1","css":""});
-        let parse = |v: &Value| item(v.to_string().into_bytes(), vec![], true);
+        let parse = |v: &Value| item(v.to_string().into_bytes(), vec![], true, None);
         let roots = ["a.panel".to_string()];
         let mut items = Catalog::from([(roots[0].clone(), parse(&pkg)?)]);
         assert!(resolve(&items, &roots).is_err());

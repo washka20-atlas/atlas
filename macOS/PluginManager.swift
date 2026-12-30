@@ -9,16 +9,26 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
   private let host: PluginHost
   private let state: URL
   private let label: (String, String) -> String
-  private let libraryAvailable: Bool
+  private let bundledHost: Bool
   private let librarySize: Int64
+  var downloads: PluginDownloads
+  var usesDownloads = false
+  var componentInfo: (Set<String>) -> String = { _ in "" }
+  var downloadBytes: (Set<String>) -> Int64 = { _ in 0 }
+  var hasComponents: () -> Bool = { false }
+  var ensureComponents: (Set<String>) async throws -> Void = { _ in }
+  var pruneComponents: (Set<String>) async throws -> Void = { _ in }
+  private var installedIDs: Set<String> { Set(catalog.plugins.filter(\.installed).map(\.manifest.id)) }
   var libraryEnabled: () -> Bool = { false }
   var setLibrary: (Bool) -> Void = { _ in }
+  var startBackground: () -> Void = {}
   var recover: () -> Void = {}
   var selectedScreen: (@MainActor () async -> PluginTarget?)?
   private var catalog = PluginCatalog(plugins: [], errors: [], sandbox: false, retained: [])
   private var panel: PluginPanel?
   private(set) var artifacts: ArtifactWindow?
   var openBoard: ((String) -> Void)?
+  var createBoard: () -> Void = {}
   var openWorkspace: () -> Void = {}
   var openHome: () -> Void = {}
   var flushLibraries: () async throws -> Void = {}
@@ -27,6 +37,7 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
   var checkServices: ([String]) async throws -> Void = { _ in }
   var applyPlugins: ([String]) async throws -> Void = { _ in }
   private var pendingChanges = Set<String>()
+  private var needsCleanup = false
   private var retryScheduled=false
   private var retryCount=0
   private var activeServices: Set<String> {
@@ -45,11 +56,29 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
     catalog.plugins.contains { $0.manifest.id == "atlas.canvas" && $0.enabled }
   }
   private let scroll = NSScrollView()
-  private var checking = false
+  private var feedTask: Task<Void, Never>?
+  var checking: Bool { feedTask != nil }
+  private var checkedAtLaunch = false
   private var feedNotice = ""
+  private var feedFailed = false
+  private let checkButton = NSButton()
+  private lazy var refreshButton = button(label("Обновить", "Refresh"), #selector(refresh))
   private let search = NSSearchField()
   private let filters = NSPopUpButton()
   private let presets = NSPopUpButton()
+  private let more = NSPopUpButton(frame: .zero, pullsDown: true)
+  private var sections: [NSView] = []
+  private let welcome = NSView()
+  private var starting = false
+  private lazy var boardButton = button(label("Создать доску", "Create board"), #selector(startBoard), id:"atlas.createBoard")
+  private lazy var htmlButton = button(label("Открыть HTML…", "Open HTML…"), #selector(startHTML), id:"atlas.openHTML")
+  private lazy var retryButton = button(label("Повторить", "Retry"), #selector(checkUpdates), id:"atlas.retry")
+  private lazy var undoButton = button(label("Отменить", "Undo"), #selector(undoChange), id:"atlas.undo")
+  private var undoSelection: [String: String]?
+  private let boardIDs: Set<String> = ["atlas.library", "atlas.canvas"]
+  private let htmlIDs: Set<String> = ["atlas.artifacts"]
+  private let boardDetail = NSTextField(wrappingLabelWithString: "")
+  private let htmlDetail = NSTextField(wrappingLabelWithString: "")
   private let rows = NSStackView()
   private let status = NSTextField(wrappingLabelWithString: "")
   private(set) var busy = false
@@ -62,8 +91,9 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
     self.label = label
     self.state = state
     host = PluginHost(binaries: binaries, state: state)
+    downloads = PluginDownloads(state: state)
     let binary = binaries.appendingPathComponent("atlas-host")
-    libraryAvailable =
+    bundledHost =
       FileManager.default.isExecutableFile(atPath: binary.path)
       && FileManager.default.isExecutableFile(
         atPath: binaries.appendingPathComponent("atlas-core").path)
@@ -98,7 +128,8 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
     ])
     presets.target = self
     presets.action = #selector(preset)
-    let top = NSStackView(views: [title, NSView(), presets])
+    more.isHidden = true
+    let top = NSStackView(views: [title, NSView(), presets, more])
     filters.addItems(withTitles: [
       label("Все", "All"), label("Включены", "Enabled"), label("Установлены", "Installed"),
       label("Доступны", "Available"),
@@ -109,10 +140,11 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
     search.delegate = self
     filters.addItem(withTitle: label("Обновления", "Updates"))
     filters.addItem(withTitle: label("Выключены", "Disabled"))
-    let tools = NSStackView(views: [
-      search, filters, button(label("Обновить", "Refresh"), #selector(refresh)),
-      button(label("Проверить GitHub", "Check GitHub"), #selector(checkUpdates)),
-    ])
+    checkButton.title = label("Проверить GitHub", "Check GitHub")
+    checkButton.bezelStyle = .rounded
+    checkButton.target = self
+    checkButton.action = #selector(checkUpdates)
+    let tools = NSStackView(views: [search, filters, refreshButton, checkButton])
     scroll.contentView = PluginListClip()
     scroll.hasVerticalScroller = true
     scroll.borderType = .bezelBorder
@@ -133,10 +165,19 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
       button(label("Восстановление…", "Recovery…"), #selector(recovery)), NSView(),
       button(label("Выключить всё…", "Disable all…"), #selector(disableAll)),
     ])
-    for child in [top, tools, scroll, status, bottom] as [NSView] {
+    sections = [top, tools, scroll, bottom]
+    welcome.isHidden = true
+    undoButton.isHidden = true
+    retryButton.isHidden = true
+    let feedback = NSStackView(views: [status, undoButton, retryButton])
+    feedback.alignment = .centerY
+    status.setContentHuggingPriority(.init(1), for: .horizontal)
+    status.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    for child in [top, tools, scroll, welcome, feedback, bottom] as [NSView] {
       root.addArrangedSubview(child)
       child.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
     }
+    setupWelcome()
   }
 
   required init?(coder: NSCoder) { fatalError() }
@@ -147,7 +188,48 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
     return control
   }
 
-  func show(from source: NSWindow?, link: PluginLink? = nil) {
+  private func setupWelcome() {
+    let heading = NSTextField(labelWithString: label("Что хотите сделать?", "What would you like to do?"))
+    heading.font = .systemFont(ofSize: 26, weight: .semibold)
+    let all = button(label("Все плагины", "All plugins"), #selector(showAll), id:"atlas.allPlugins")
+    let stack = NSStackView(views: [heading, boardButton, boardDetail, htmlButton, htmlDetail, all])
+    stack.orientation = .vertical
+    stack.alignment = .centerX
+    stack.spacing = 8
+    for view in [heading, boardDetail, htmlDetail] { stack.setCustomSpacing(24, after: view) }
+    for control in [boardButton, htmlButton] {
+      control.controlSize = .large
+      control.widthAnchor.constraint(equalToConstant: 236).isActive = true
+    }
+    for note in [boardDetail, htmlDetail] {
+      note.textColor = .secondaryLabelColor
+      note.alignment = .center
+      note.widthAnchor.constraint(equalToConstant: 520).isActive = true
+    }
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    welcome.addSubview(stack)
+    NSLayoutConstraint.activate([
+      stack.centerXAnchor.constraint(equalTo: welcome.centerXAnchor),
+      stack.centerYAnchor.constraint(equalTo: welcome.centerYAnchor),
+      stack.topAnchor.constraint(greaterThanOrEqualTo: welcome.topAnchor),
+    ])
+  }
+
+  func showFirstRun() {
+    filters.selectItem(at: 0)
+    search.stringValue = ""
+    show(from: nil, firstRun: true)
+  }
+
+  @objc private func showAll() {
+    starting = false
+    render()
+    window?.makeFirstResponder(search)
+  }
+
+  func show(from source: NSWindow?, link: PluginLink? = nil, firstRun: Bool = false) {
+    starting = firstRun && usesDownloads
+    if usesDownloads { render() }
     if busy {
       if let link, links.count < 16 { links.append(link) }
       showWindow(nil)
@@ -160,8 +242,9 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
     showWindow(nil)
     performAction { [self] in
       try await reload()
+      if usesDownloads && !checkedAtLaunch && link == nil { checkFeed(manual: false) }
       if let link {
-        guard let plugin = catalog.plugins.first(where: { $0.manifest.id == link.id }),
+        guard let plugin = await candidate(link.id),
           plugin.manifest.panel == "selection",
           let command = plugin.manifest.commands.first(where: { $0.id == link.command })
         else {
@@ -176,7 +259,7 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
           command.title + " · " + title + "\n" + label("Ревизия ", "Revision ")
           + String(link.target.revision)
         if !plugin.enabled {
-          guard try await enable([link.id], context: detail) else {
+          guard try await activate(plugin, context: detail) else {
             cancelLink()
             return
           }
@@ -199,8 +282,11 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
     if let responder { opener?.makeFirstResponder(responder) }
   }
 
-  private func performAction(_ body: @escaping () async throws -> Void) {
+  private func performAction(retry: Selector? = nil, _ body: @escaping () async throws -> Void) {
     guard !busy else { return }
+    undoSelection = nil
+    undoButton.isHidden = true
+    retryButton.isHidden = true
     busy = true
     Task { @MainActor in
       defer {
@@ -211,13 +297,39 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
       do { try await body() } catch {
         status.stringValue = pendingChanges.isEmpty ? error.localizedDescription :
           label("Окна обновлены не полностью. Нажмите «Обновить». ", "Some windows are out of date. Click Refresh. ") + error.localizedDescription
+        if pendingChanges.isEmpty, let action = needsCleanup ? #selector(refresh) : retry {
+          retryButton.action = action
+          retryButton.isHidden = false
+        }
       }
+    }
+  }
+
+  private func allowUndo(_ previous: [String: String], _ message: String) {
+    guard usesDownloads && previous != enabledPackages else { return }
+    undoSelection = previous
+    undoButton.isHidden = false
+    status.stringValue = message
+  }
+
+  @objc private func undoChange() {
+    guard let previous = undoSelection else { return }
+    performAction { [self] in
+      let ids = Set(previous.keys)
+      guard ids.isSubset(of: installedIDs), componentInfo(ids).isEmpty else {
+        throw PluginFailure(message: label("Состав плагинов изменился. Проверьте выбор.", "Plugins changed. Check your selection."))
+      }
+      try await prepareDisable(Set(enabledPackages.keys).subtracting(ids))
+      if previous.isEmpty { _ = try await host.run("disableAll") }
+      else { _ = try await host.run("enable", ["ids": Array(ids), "only": true, "approved": previous]) }
+      try await reload()
     }
   }
 
   private func reload(revoked: [String] = [], openingLink:Bool = false) async throws {
     let before = enabledPackages
     pendingChanges.formUnion(revoked)
+    if usesDownloads && !revoked.isEmpty { needsCleanup = true }
     defer { retryPendingChanges() }
     catalog = try await host.catalog()
     let after = enabledPackages
@@ -233,11 +345,18 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
     if !artifactsEnabled { await artifacts?.pause() }
     if libraryEnabled() && !pendingChanges.isEmpty {
       try await applyPlugins(Array(pendingChanges))
+    } else if usesDownloads && !pendingChanges.isDisjoint(with:activeServices) &&
+                componentInfo(activeServices).isEmpty {
+      startBackground()
     }
     if let artifacts, artifactsEnabled && artifacts.paused {
       try artifacts.resume(try await host.run("artifactPanel"))
     }
     pendingChanges.removeAll()
+    if usesDownloads && needsCleanup {
+      try await pruneComponents(installedIDs)
+      needsCleanup = false
+    }
   }
 
   private func retryPendingChanges() {
@@ -304,67 +423,189 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
   private func details(_ p: PluginInfo) -> String {
     let m = p.manifest
     let size = p.size < 1000 ? "\(p.size) "+label("Б","B") : ByteCountFormatter.string(fromByteCount:p.size,countStyle:.file)
-    let deps =
-      m.dependencies.isEmpty ? label("нет", "none") : m.dependencies.joined(separator: ", ")
-    let rights: String
-    switch m.panel {
-    case "service":
-      switch m.id {
-      case "atlas.discussions": rights=label("Ветки, заметки и метки на холсте", "Threads, notes and canvas pins")
-      case "atlas.tasks": rights=label("История ответов и согласования", "Saved replies and decisions")
-      case "atlas.assistants": rights=label("Запуск разрешённых моделей", "Run approved models")
-      case "atlas.backups": rights=label("Личные копии проектов на этом Mac", "Personal backups on this Mac")
-      case "atlas.notifications": rights=label("Системные уведомления", "System notifications")
-      case "atlas.tools": rights=label("Доступ к CLI, MCP и выбранным файлам", "CLI, MCP and selected files")
-      case "atlas.lessons": rights=label("Знакомство с холстом и уроки", "Introduction and lessons")
-      case "atlas.diagnostics": rights=label("Локальный журнал диагностики", "Local diagnostic log")
-      case "atlas.team": rights=label("Обмен правками в общих проектах", "Sync shared projects")
-      default: rights=m.permissions.joined(separator:", ")
-      }
-    case "library": rights=label("Чтение списка документов", "Read document list")
-    case "canvas": rights=label("Камера, жесты и кадры","Camera, gestures and frames")
-    case "document": rights=label("Просмотр личных HTML", "View personal HTML")
-    default: rights=label("Чтение выделения", "Read selection")
+    return purpose(m) + " · \(m.version) · \(size)" + (m.dependencies.isEmpty ? "" :
+      label(" · Требуется ", " · Requires ") + m.dependencies.joined(separator: ", "))
+  }
+
+  private func purpose(_ m: PluginInfo.Manifest) -> String {
+    switch m.id {
+    case "atlas.library": return label("Показывает ваши документы и последние проекты.", "Shows your documents and recent projects.")
+    case "atlas.canvas": return label("Открывает холст для работы с экранами и кадрами.", "Opens a canvas for working with screens and frames.")
+    case "atlas.artifacts": return label("Открывает ваши HTML-файлы без библиотеки.", "Opens your HTML files without Library.")
+    case "atlas.discussions": return label("Сохраняет обсуждения и заметки на холсте.", "Saves discussions and notes on the canvas.")
+    case "atlas.tasks": return label("Сохраняет задачи, ответы и решения.", "Saves tasks, replies and decisions.")
+    case "atlas.assistants": return label("Позволяет запускать выбранные вами модели.", "Lets you run the models you choose.")
+    case "atlas.backups": return label("Создаёт резервные копии проектов на этом Mac.", "Backs up projects on this Mac.")
+    case "atlas.notifications": return label("Показывает уведомления на этом Mac.", "Shows notifications on this Mac.")
+    case "atlas.tools": return label("Даёт внешним инструментам доступ к выбранным файлам.", "Gives external tools access to selected files.")
+    case "atlas.lessons": return label("Показывает, как работать с холстом.", "Shows how to use the canvas.")
+    case "atlas.diagnostics": return label("Сохраняет журнал ошибок на этом Mac.", "Saves an error log on this Mac.")
+    case "atlas.team": return label("Синхронизирует правки в общих проектах.", "Syncs edits in shared projects.")
+    default: return m.panel == "selection"
+      ? label("Читает данные выбранного экрана.", "Reads the selected screen’s details.")
+      : m.permissions.joined(separator: ", ")
     }
-    return rights + " · \(m.version) · \(size)" + (m.dependencies.isEmpty ? "" :
-      label(" · Требуется ", " · Requires ") + deps)
+  }
+
+  private func package(_ offer: PluginCatalog.Offer) -> PluginInfo {
+    let r = offer.release
+    return PluginInfo(manifest: r.manifest, size: Int64(r.size), hash: r.sha256,
+                      enabled: false, installed: false, hasData: catalog.retained.contains(r.manifest.id))
+  }
+
+  private func offers(for ids: Set<String>) -> [PluginCatalog.Offer] {
+    let offers = catalog.feed?.releases.filter {
+      $0.compatible && !$0.installed && ids.contains($0.release.manifest.id)
+    } ?? []
+    return offers.count == ids.count ? offers : []
+  }
+
+  private func downloadSize(_ offers: [PluginCatalog.Offer], ids: Set<String>, total: Bool = false) -> String {
+    let size = offers.reduce(Int64(0)) { $0 + Int64($1.release.size) }
+    let extra = total ? downloadBytes(ids) : 0
+    let bytes = ByteCountFormatter.string(fromByteCount: size + extra, countStyle: .file)
+    if total && size == 0 { return "" }
+    if total && (extra > 0 || componentInfo(ids).isEmpty) { return " · \(bytes)" }
+    let packages = size == 0 ? "" : label("Загрузка · \(bytes).", "Download · \(bytes).")
+    return (total ? "\n" : "") + [packages, componentInfo(ids)].filter { !$0.isEmpty }.joined(separator: " ")
+  }
+
+  private func renderWelcome() {
+    let board = offers(for: boardIDs), html = offers(for: htmlIDs)
+    boardButton.isEnabled = !board.isEmpty
+    htmlButton.isEnabled = !html.isEmpty
+    boardDetail.stringValue = label(
+      "Установим холст и библиотеку со списком ваших документов",
+      "Install Canvas and Library to list your documents")
+      + downloadSize(board, ids: boardIDs, total: true)
+    htmlDetail.stringValue = label(
+      "Скачаем «Артефакты» для просмотра ваших HTML-файлов",
+      "Download Artifacts to read your HTML files")
+      + downloadSize(html, ids: htmlIDs, total: true)
+    status.stringValue = feedNotice.isEmpty && loadedCatalog && board.isEmpty && html.isEmpty
+      ? label("Откройте «Все плагины», чтобы проверить доступные версии.",
+              "Open All plugins to check available versions.") : feedNotice
+  }
+
+  @objc private func startBoard() { start(boardIDs) }
+  @objc private func startHTML() { start(htmlIDs) }
+
+  private func start(_ ids: Set<String>) {
+    let releases = offers(for: ids)
+    guard !busy && !releases.isEmpty else { return }
+    boardButton.isEnabled = false
+    htmlButton.isEnabled = false
+    performAction(retry: ids == boardIDs ? #selector(startBoard) : #selector(startHTML)) { [self] in
+      try await installReleases(releases, enable: Array(ids))
+      if ids == boardIDs { createBoard() }
+      else {
+        try await presentReader(nil)
+        artifacts?.importHTML()
+      }
+    }
+  }
+
+  @objc private func startScreen() { showFirstRun() }
+
+  private func renderMore() {
+    more.removeAllItems()
+    more.addItem(withTitle: label("Ещё", "More"))
+    func add(_ title: String, _ action: Selector, _ id: String = "") {
+      let item = buttonItem(title, action, id)
+      if !id.isEmpty { item.identifier = NSUserInterfaceItemIdentifier(id) }
+      more.menu?.addItem(item)
+    }
+    if installedIDs.isEmpty { add(label("Начальный экран", "Start screen"), #selector(startScreen)) }
+    add(label("Только библиотека", "Library only"), #selector(libraryPreset))
+    add(label("Все плагины", "All plugins"), #selector(allPreset))
+    if !enabledPackages.isEmpty { add(label("Выключить все", "Disable all"), #selector(disableAll)) }
+    more.menu?.addItem(.separator())
+    add(label("Проверить обновления", "Check for updates"), #selector(checkUpdates))
+    add(label("Открыть папку плагинов", "Open plugins folder"), #selector(folder))
+    add(label("Обновить список из папки", "Refresh local plugins"), #selector(refresh))
+    add(label("Восстановление…", "Recovery…"), #selector(recovery))
+    if !hasWindows() && libraryEnabled() {
+      add(label("Остановить фоновую работу…", "Stop background activity…"), #selector(toggleLibrary))
+    } else if !libraryEnabled() && !activeServices.isEmpty && componentInfo(activeServices).isEmpty {
+      add(label("Возобновить фоновую работу", "Resume background activity"), #selector(resumeBackground))
+    }
+    if !installedIDs.isEmpty || !catalog.retained.isEmpty || !catalog.errors.isEmpty
+      || catalog.plugins.contains(where: \.hasData) || hasComponents() {
+      more.menu?.addItem(.separator())
+      add(label("Удалить все…", "Remove all…"), #selector(removeAll), "atlas.removeAll")
+    }
   }
 
   @objc private func render() {
+    let first = starting && installedIDs.isEmpty
+    welcome.isHidden = !first
+    sections.forEach { $0.isHidden = first }
+    sections.last?.isHidden = first || usesDownloads
+    retryButton.isHidden = !usesDownloads || !feedFailed
+    retryButton.action = #selector(checkUpdates)
+    if first {
+      window?.title = label("Атлас", "Atlas")
+      renderWelcome()
+      return
+    }
+    window?.title = label("Плагины Атласа", "Atlas Plugins")
+    presets.isHidden = usesDownloads
+    refreshButton.isHidden = usesDownloads
+    checkButton.isHidden = usesDownloads
+    more.isHidden = !usesDownloads
+    if usesDownloads { renderMore() }
     let offset=scroll.contentView.bounds.origin
-    let focused=(window?.firstResponder as? NSSwitch)?.identifier
+    let focused=(window?.firstResponder as? NSControl)?.identifier
     defer {
       window?.contentView?.layoutSubtreeIfNeeded()
       scroll.contentView.scroll(to:scroll.contentView.constrainBoundsRect(
         NSRect(origin:offset,size:scroll.contentView.bounds.size)).origin)
       scroll.reflectScrolledClipView(scroll.contentView)
-      if let focused,let control=rows.arrangedSubviews.flatMap(\.subviews).first(where:{$0.identifier==focused}) {
+      if let focused, !focused.rawValue.isEmpty,
+         let control=rows.arrangedSubviews.flatMap(\.subviews).first(where:{$0.identifier==focused}) {
         window?.makeFirstResponder(control)
       }
     }
+    checkButton.isEnabled = !checking
+    if !feedFailed { checkButton.toolTip = nil }
+    checkButton.title = feedFailed ? label("Повторить", "Retry") : label("Проверить GitHub", "Check GitHub")
     rows.arrangedSubviews.forEach { $0.removeFromSuperview() }
     if filters.indexOfSelectedItem == 4 {
       renderUpdates()
       return
     }
     let active = libraryEnabled()
+    let missing = componentInfo(installedIDs)
+    if usesDownloads && !missing.isEmpty && search.stringValue.isEmpty && filters.indexOfSelectedItem != 3 {
+      let action = enabledPackages.isEmpty ? label("Скачать", "Download") :
+        label("Скачать и продолжить", "Download and continue")
+      let repair = button(action, #selector(restoreComponents), id:"atlas.restoreComponents")
+      repair.bezelColor = .controlAccentColor
+      row(label("Ваши проекты и настройки останутся на месте", "Your projects and settings will stay in place"),
+          missing, [repair])
+    }
     let library = label("Локальная служба", "Local service")
-    if matches(library + " HTML", true, active) && (!active || !hasWindows()) {
+    if !usesDownloads && matches(library + " HTML", true, active) && (!active || !hasWindows()) {
       let toggle = button(
         active ? label("Выключить…", "Disable…") : label("Включить", "Enable"),
         #selector(toggleLibrary))
-      toggle.isEnabled = libraryAvailable
+      toggle.isEnabled = bundledHost
       let size = ByteCountFormatter.string(fromByteCount: librarySize, countStyle: .file)
       row(
         library,
-        libraryAvailable
+        bundledHost
           ? label(
             "Встроенная служба · \(size) · Личные и общие проекты\nНе требует сетевых модулей",
             "Built-in service · \(size) · Personal and shared projects\nNetwork modules optional")
           : label("Служба недоступна", "Service unavailable"), [toggle])
     }
+    let local = Set(catalog.plugins.map(\.manifest.id))
+    let additional = (catalog.feed?.releases ?? []).filter {
+      usesDownloads && !$0.installed && !local.contains($0.release.manifest.id)
+    }
+    let offers = Dictionary(uniqueKeysWithValues: additional.map { ($0.release.manifest.id, $0) })
     let primary=["atlas.library","atlas.canvas","atlas.artifacts"]
-    let sorted=catalog.plugins.sorted {
+    let sorted=(catalog.plugins + additional.map(package)).sorted {
       (primary.firstIndex(of:$0.manifest.id) ?? primary.count) < (primary.firstIndex(of:$1.manifest.id) ?? primary.count)
     }
     for p in sorted {
@@ -404,6 +645,12 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
         control.setAccessibilityLabel(m.name)
         control.toolTip=details(p)
         controls.append(control)
+      } else if let offer = offers[m.id] {
+        let download = button(label("Скачать…","Download…"), #selector(update(_:)), id:m.id)
+        download.isEnabled = offer.compatible
+        download.setAccessibilityLabel(download.title + " " + m.name)
+        download.toolTip = details(p) + "\n" + m.permissions.joined(separator: ", ")
+        controls.append(download)
       } else {
         controls.append(button(label("Установить…","Install…"),#selector(toggle(_:)),id:m.id))
       }
@@ -426,9 +673,18 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
         }
         controls.append(menu)
       }
-      row(p.enabled ? m.name : "\(m.name) · \(state)", details(p), controls)
+      let name = usesDownloads && m.id == "atlas.canvas" ? label("Холст", "Canvas") : m.name
+      if let offer = offers[m.id], !offer.compatible {
+        let reason = catalog.feed?.expired == true
+          ? label("Обновите список плагинов.", "Refresh the plugin list.")
+          : label("Нужна совместимая версия Атласа от ", "Requires a compatible Atlas version from ") + offer.release.minApp
+        row(name, purpose(m) + "\n" + reason, controls)
+      } else {
+        row(p.enabled || offers[m.id] != nil ? name : "\(name) · \(state)",
+            usesDownloads ? purpose(m) : details(p), controls)
+      }
     }
-    for id in catalog.retained where filters.indexOfSelectedItem == 0 && matches(id, false, false) {
+    for id in catalog.retained where offers[id] == nil && filters.indexOfSelectedItem == 0 && matches(id, false, false) {
       let menu = NSPopUpButton(frame: .zero, pullsDown: true)
       menu.addItem(withTitle: label("Данные", "Data"))
       menu.menu?.addItem(
@@ -437,20 +693,32 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
         id, label("Данные сохранены. Пакет недоступен.", "Data retained. Package unavailable."),
         [menu])
     }
+    if rows.arrangedSubviews.isEmpty && usesDownloads && !feedNotice.isEmpty && sorted.isEmpty {
+      row(label("Плагины Атласа", "Atlas plugins"), feedNotice, [])
+      status.stringValue = ""
+      return
+    }
     if rows.arrangedSubviews.isEmpty {
       row(
         label("Нет подходящих плагинов", "No matching plugins"),
         label("Проверьте фильтр и папку пакетов.", "Check filters or the package folder."), [])
     }
-    let totals=label("Включено \(enabledPackages.count) из \(catalog.plugins.filter(\.installed).count)",
-                     "\(enabledPackages.count) of \(catalog.plugins.filter(\.installed).count) enabled")
+    let totals=label("Включено \(enabledPackages.count) из \(installedIDs.count)",
+                     "\(enabledPackages.count) of \(installedIDs.count) enabled")
     let hint =
       catalog.sandbox
       ? label(
         "Тестовый профиль · Разрешены неподписанные примеры",
         "Test profile · Unsigned examples allowed")
-      : totals + label(" · Переключение сохраняет открытые окна.", " · Switching keeps your windows open.")
-    let count = catalog.feed?.releases.count ?? 0
+      : installedIDs.isEmpty && usesDownloads
+        ? label("Перед установкой вы увидите размер загрузки и права плагина.",
+                "You’ll see the download size and permissions before installing.")
+        : totals + label(" · Переключение сохраняет открытые окна.", " · Switching keeps your windows open.")
+    let count = catalog.feed?.releases.filter { !usesDownloads || $0.installed }.count ?? 0
+    if usesDownloads && !feedNotice.isEmpty {
+      status.stringValue = feedNotice
+      return
+    }
     status.stringValue =
       catalog.errors.first
       ?? (count > 0
@@ -493,22 +761,110 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
     if !ids.isDisjoint(with:["atlas.canvas","atlas.discussions"]) { try await flushCanvases() }
   }
 
+  private func installing(
+    _ ids: Set<String>, packages: [PluginCatalog.Offer] = [], apply: () async throws -> Void
+  ) async throws {
+    var staged: [String] = []
+    do {
+      for offer in packages {
+        let name = offer.release.manifest.name
+        status.stringValue = label("Скачиваю и проверяю «\(name)»…", "Downloading and verifying \(name)…")
+        staged.append(offer.release.sha256)
+        try await downloads.stage(offer, host: host)
+      }
+      if usesDownloads && !componentInfo(ids).isEmpty {
+        status.stringValue = label("Скачиваю файлы для работы плагинов…", "Downloading files for your plugins…")
+        try await ensureComponents(ids)
+      }
+      try await apply()
+    } catch {
+      guard usesDownloads else { throw error }
+      var problems = [error is URLError
+        ? label("Загрузка прервалась. Проверьте интернет и повторите.", "Download interrupted. Check your connection and try again.")
+        : error.localizedDescription]
+      if !staged.isEmpty {
+        do { _ = try await host.run("discardDownloads", ["hashes": staged]) }
+        catch { problems.append(error.localizedDescription) }
+      }
+      do {
+        catalog = try await host.catalog()
+        try await pruneComponents(installedIDs)
+      } catch { problems.append(error.localizedDescription) }
+      render()
+      throw PluginFailure(message: problems.joined(separator: "\n"))
+    }
+  }
+
+  private func installReleases(_ offers: [PluginCatalog.Offer], enable: [String],
+                               select: [String: String]? = nil) async throws {
+    let approved = Dictionary(uniqueKeysWithValues: offers.map {
+      ($0.release.manifest.id, $0.release.sha256)
+    })
+    try await installing(Set((select ?? approved).keys), packages: offers) {
+      if !approved.isEmpty {
+        if approved["atlas.library"] != nil { try await flushLibraries() }
+        var fields: [String: Any] = ["approved": approved]
+        if !enable.isEmpty { fields["enable"] = enable }
+        _ = try await host.run("update", fields)
+      }
+      if let select {
+        _ = try await host.run("enable", ["ids": Array(select.keys), "only": true, "approved": select])
+      }
+    }
+    try await reload()
+  }
+
+  private func candidate(_ id: String) async -> PluginInfo? {
+    if let local = catalog.plugins.first(where: { $0.manifest.id == id }) { return local }
+    guard usesDownloads else { return nil }
+    if offers(for: [id]).isEmpty {
+      if !checking { checkFeed(manual: true) }
+      await feedTask?.value
+    }
+    return offers(for: [id]).first.map(package)
+  }
+
+  private func activate(_ item: PluginInfo, context: String? = nil) async throws -> Bool {
+    let m = item.manifest
+    if !item.enabled && catalog.plugins.contains(where: { $0.manifest.id == m.id }) {
+      return try await enable([m.id], context: context, selected: context == nil ? item : nil)
+    }
+    let ids: Set<String> = [m.id]
+    if item.enabled && componentInfo(ids).isEmpty { return true }
+    let releases = offers(for: ids)
+    let detail = [context, purpose(m), downloadSize(releases, ids: ids)].compactMap { $0 }.joined(separator: "\n\n")
+    let title = item.enabled ? label("Скачать файлы для «\(m.name)»?", "Download files for \(m.name)?") :
+      label("Установить и включить «\(m.name)»?", "Install and enable \(m.name)?")
+    guard confirm(title, detail, label("Скачать и открыть", "Download and open")) else { return false }
+    if item.enabled {
+      try await installing(ids) {}
+      try await reload()
+    } else {
+      try await installReleases(releases, enable: [m.id])
+    }
+    return true
+  }
+
   private func enable(_ ids: [String], context: String? = nil, selected:PluginInfo? = nil) async throws -> Bool {
     let plan = try await JSONDecoder().decode(
       [PluginInfo].self, from: host.run("plan", ["ids": ids]))
     let changes = plan.filter { !$0.enabled }
     if changes.isEmpty { return true }
     let summary = changes.map { $0.manifest.name + "\n" + details($0) }.joined(separator: "\n\n")
-    let direct = changes.count==1 && selected?.installed==true && selected?.hash==changes[0].hash
+    let componentNotice = componentInfo(Set(plan.map(\.manifest.id)))
+    let direct = componentNotice.isEmpty && changes.count==1 && selected?.installed==true && selected?.hash==changes[0].hash
       && selected?.manifest.id==changes[0].manifest.id
     guard direct || confirm(
         label("Подключить плагины?", "Enable plugins?"),
         (catalog.sandbox ? label("Только тестовый профиль\n\n", "Test profile only\n\n") : "")
-          + (context.map { $0 + "\n\n" } ?? "") + summary,
+          + (context.map { $0 + "\n\n" } ?? "") + summary
+          + (componentNotice.isEmpty ? "" : "\n\n" + componentNotice),
         label("Подключить", "Enable"))
     else { return false }
     let approved = Dictionary(uniqueKeysWithValues: changes.map { ($0.manifest.id, $0.hash) })
-    _ = try await host.run("enable", ["ids": ids, "approved": approved])
+    try await installing(Set(plan.map(\.manifest.id))) {
+      _ = try await host.run("enable", ["ids": ids, "approved": approved])
+    }
     pendingChanges.formUnion(approved.keys)
     try await reload(openingLink:context != nil)
     return true
@@ -538,6 +894,7 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
             latest.enabled==item.enabled else {
         throw PluginFailure(message:label("Состав плагинов изменился. Проверьте выбор.", "Plugins changed. Check your selection."))
       }
+      let previous = enabledPackages
       if item.enabled {
         try await prepareDisable([id])
         _ = try await host.run("disable", ["id": id])
@@ -547,30 +904,112 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
       } else {
         completed = try await enable([id],selected:item)
       }
+      if completed {
+        let name = item.manifest.name
+        allowUndo(previous, item.enabled ? label("Выключено · \(name)", "Disabled · \(name)") :
+                                            label("Включено · \(name)", "Enabled · \(name)"))
+      }
     }
   }
 
+  private func canReplace(_ ids: Set<String>) -> Bool {
+    if (ids.contains("atlas.canvas") && canvasCount() > 0)
+      || (ids.contains("atlas.artifacts") && artifacts != nil)
+      || (panel?.window?.isVisible == true && panel?.pluginID.map(ids.contains) == true)
+    {
+      status.stringValue = label(
+        "Сохраните изменения и закройте окно этого плагина. Затем повторите действие.",
+        "Save your changes and close this plugin’s window, then try again.")
+      return false
+    }
+    return true
+  }
+
+  private func canRemove(_ id: String?) -> Bool {
+    let ids = id.map { Set([$0]) } ?? installedIDs
+    guard canReplace(ids) else { return false }
+    if usesDownloads && hasWindows() && installedIDs.subtracting(ids).isSubset(of: ["atlas.selection"]) {
+      status.stringValue = label(
+        "Сохраните изменения и закройте окна библиотеки и холста. Затем повторите удаление.",
+        "Save your changes and close Library and Canvas windows before removing these plugins.")
+      return false
+    }
+    return true
+  }
+
+  private func removePackages(_ id: String?, erase: Bool) async throws {
+    let ids = id.map { Set([$0]) } ?? installedIDs
+    try await prepareDisable(ids)
+    guard canRemove(id) else { return }
+    if let id {
+      let fields: [String: Any] = erase ? ["id": id, "erase": true, "confirm": id] : ["id": id]
+      _ = try await host.run("remove", fields)
+    } else {
+      _ = try await host.run("removeAll", ["confirm": "all", "erase": erase])
+    }
+    pendingChanges.formUnion(ids.intersection(enabledPackages.keys))
+    needsCleanup = usesDownloads
+    try await reload()
+    status.stringValue = label("Готово. Ваши документы сохранены.", "Done. Your documents are safe.")
+  }
+
   @objc private func remove(_ sender: NSMenuItem) {
-    guard let id = sender.representedObject as? String,
-      confirm(
-        label("Удалить пакет \(id)?", "Remove \(id)?"),
-        label(
-          "Данные сохранятся. Пакет можно вернуть из каталога.",
-          "Data is kept. Reinstall from the catalog at any time."),
-        label("Удалить пакет", "Remove package"), destructive: true)
-    else { return }
-    performAction { [self] in
-      try await prepareDisable([id])
-      _ = try await host.run("remove", ["id": id])
-      pendingChanges.insert(id)
+    if let id = sender.representedObject as? String { confirmRemoval(id) }
+  }
+
+  @objc private func removeAll() { confirmRemoval(nil) }
+
+  private func confirmRemoval(_ id: String?) {
+    guard !busy, canRemove(id) else { return }
+    let alert = NSAlert()
+    if let id {
+      guard let name = catalog.plugins.first(where: { $0.manifest.id == id })?.manifest.name else { return }
+      alert.messageText = label("Удалить «\(name)»?", "Remove \(name)?")
+      alert.informativeText = label(
+        "Атлас удалит все версии плагина и файлы, которые больше не нужны. Ваши документы останутся.",
+        "Atlas will remove all versions of this plugin and files no longer needed. Your documents stay on this Mac.")
+    } else {
+      alert.messageText = label("Удалить все плагины?", "Remove all plugins?")
+      alert.informativeText = label(
+        "Останутся Атлас, список доступных плагинов и ваши документы. Плагины можно скачать снова.",
+        "Atlas, the list of available plugins and your documents will stay. You can download the plugins again.")
+    }
+    let title = id == nil ? label("Удалить и настройки всех плагинов", "Also delete all plugin preferences") :
+                            label("Удалить и настройки этого плагина", "Also delete this plugin’s preferences")
+    let erase = NSButton(checkboxWithTitle: title, target: nil, action: nil)
+    erase.identifier = NSUserInterfaceItemIdentifier("atlas.erasePreferences")
+    erase.sizeToFit()
+    alert.accessoryView = erase
+    let ok = alert.addButton(withTitle: id == nil ? label("Удалить все", "Remove all") : label("Удалить пакет", "Remove package"))
+    ok.hasDestructiveAction = true
+    ok.keyEquivalent = ""
+    alert.addButton(withTitle: label("Отмена", "Cancel")).keyEquivalent = "\r"
+    guard alert.runModal() == .alertFirstButtonReturn else { return }
+    performAction { [self] in try await removePackages(id, erase: erase.state == .on) }
+  }
+
+  @objc private func restoreComponents() {
+    let ids = installedIDs
+    guard !ids.isEmpty && !componentInfo(ids).isEmpty else { return }
+    performAction(retry: #selector(restoreComponents)) { [self] in
+      try await installing(ids) {}
+      needsCleanup = true
       try await reload()
+      status.stringValue = label("Готово. Настройки плагинов сохранены.", "Ready. Your plugin settings were kept.")
+      if enabledPackages["atlas.library"] != nil {
+        setLibrary(true)
+      } else if canvasEnabled {
+        openWorkspace()
+      } else if !activeServices.isEmpty {
+        startBackground()
+      }
     }
   }
 
   @objc private func erase(_ sender: NSMenuItem) {
     guard let id = sender.representedObject as? String,
       confirm(
-        label("Удалить данные \(id)?", "Delete \(id) data?"),
+        label("Удалить настройки плагина?", "Delete plugin preferences?"),
         label(
           "Атлас забудет последнюю команду или выбор документа. Документы и пакет останутся.",
           "Forget the last command or document choice. Documents and the package are kept."),
@@ -582,6 +1021,10 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
     }
   }
 
+  @objc private func resumeBackground() {
+    startBackground()
+    render()
+  }
   @objc private func toggleLibrary() {
     guard !busy else { return }
     let enable = !libraryEnabled()
@@ -602,17 +1045,60 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
   }
 
   @objc private func disableAll() {
-    guard !busy, confirm(
+    guard !busy, usesDownloads || confirm(
       label("Выключить все плагины?", "Disable all plugins?"),
       label("Открытые окна останутся на месте. Чтобы продолжить, включите нужные плагины.",
             "Open windows stay in place. Enable the plugins you need to continue."),
       label("Выключить", "Disable"),destructive:true) else { return }
     performAction { [self] in
+      let previous = enabledPackages
       try await prepareDisable(Set(enabledPackages.keys))
       _ = try await host.run("disableAll")
       pendingChanges.formUnion(enabledPackages.keys)
       try await reload()
-      if !hasWindows() { setLibrary(false); libraryChanged(false); render() }
+      if !usesDownloads && !hasWindows() { setLibrary(false); libraryChanged(false); render() }
+      allowUndo(previous, label("Все плагины выключены.", "All plugins are off."))
+    }
+  }
+
+  @objc private func libraryPreset() { applyPreset(onlyLibrary: true) }
+  @objc private func allPreset() { applyPreset(onlyLibrary: false) }
+
+  private func applyPreset(onlyLibrary: Bool) {
+    guard !busy else { return }
+    let local = catalog.plugins.filter { !onlyLibrary || $0.manifest.id == "atlas.library" }
+    let known = Set(local.map(\.manifest.id))
+    let downloads = catalog.feed?.releases.filter {
+      usesDownloads && $0.compatible && !$0.installed && !known.contains($0.release.manifest.id)
+        && (!onlyLibrary || $0.release.manifest.id == "atlas.library")
+    } ?? []
+    let selection = local + downloads.map(package)
+    guard !selection.isEmpty else {
+      status.stringValue = label("Не удалось найти плагины. Обновите список.", "No plugins found. Refresh the list.")
+      if !checking { checkFeed(manual: true) }
+      return
+    }
+    let approved = Dictionary(uniqueKeysWithValues: selection.map { ($0.manifest.id, $0.hash) })
+    let ids = Set(approved.keys)
+    if !usesDownloads || !ids.isSubset(of: installedIDs) || !componentInfo(ids).isEmpty {
+      let rights = selection.filter { !$0.enabled }.map { $0.manifest.name + " · " + purpose($0.manifest) }
+      let title = onlyLibrary ? label("Оставить только библиотеку?", "Use Library only?") :
+        label("Включить все доступные плагины?", "Enable all available plugins?")
+      let action = onlyLibrary && !usesDownloads ? label("Применить", "Apply") : label("Подключить", "Enable")
+      guard confirm(title, rights.joined(separator: "\n") + "\n\n" + downloadSize(downloads, ids: ids), action)
+      else { return }
+    }
+    performAction { [self] in
+      let previous = enabledPackages
+      try await prepareDisable(Set(previous.keys).subtracting(ids))
+      if local.isEmpty && previous.isEmpty {
+        try await installReleases(downloads, enable: Array(ids))
+      } else {
+        try await installReleases(downloads, enable: [], select: approved)
+      }
+      if !libraryEnabled() && (!usesDownloads || enabledPackages["atlas.library"] != nil) { setLibrary(true) }
+      allowUndo(previous, onlyLibrary ? label("Включена только библиотека.", "Only Library is on.") :
+                                       label("Плагины включены.", "Plugins enabled."))
     }
   }
 
@@ -623,34 +1109,8 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
       disableAll()
       return
     }
-    guard choice > 1, libraryAvailable else { return }
-    performAction { [self] in
-      if choice == 2 {
-        guard let library = catalog.plugins.first(where: { $0.manifest.id == "atlas.library" }) else {
-          throw PluginFailure(message: label("Пакет библиотеки недоступен.", "Library package unavailable."))
-        }
-        guard
-          confirm(
-            label("Оставить только библиотеку?", "Use library only?"),
-            label(
-              "Останутся библиотека и локальная служба. Данные сохранятся.",
-              "Only Library and the local service will run. Data is kept.") + "\n\n" + details(library),
-            label("Применить", "Apply"))
-        else { return }
-        try await prepareDisable(Set(enabledPackages.keys).subtracting(["atlas.library"]))
-        _ = try await host.run("enable", ["ids": ["atlas.library"], "only": true,
-                                         "approved": ["atlas.library":library.hash]])
-        pendingChanges.formUnion(enabledPackages.keys.filter{$0 != "atlas.library"})
-      } else {
-        let ids = catalog.plugins.map { $0.manifest.id }
-        guard !ids.isEmpty else {
-          throw PluginFailure(message: label("Нет доступных панелей.", "No panels available."))
-        }
-        guard try await enable(ids) else { return }
-      }
-      if !libraryEnabled() { setLibrary(true) }
-      try await reload()
-    }
+    guard choice > 1 && bundledHost else { return }
+    applyPreset(onlyLibrary: choice == 2)
   }
 
   @objc private func folder() {
@@ -698,7 +1158,14 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
   func panelCode(library: Bool) async throws -> PluginCode {
     try await JSONDecoder().decode(PluginCode.self, from: host.run(library ? "libraryPanel" : "canvasPanel"))
   }
-  @objc private func showHome() {
+  func enableHome(_ action: @escaping () -> Void) {
+    openPlugin("atlas.library") { action() }
+  }
+  @objc func showHome() {
+    if usesDownloads {
+      openPlugin("atlas.library") { [self] in openHome() }
+      return
+    }
     guard libraryEnabled() || confirm(
       label("Запустить локальную службу для библиотеки?", "Start the local service for Library?"),
       label("Настроенный обмен возобновится. Автозапуск не изменится.",
@@ -707,7 +1174,7 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
     openHome()
   }
   @objc func openCanvas() {
-    guard libraryEnabled() || confirm(
+    guard usesDownloads || libraryEnabled() || confirm(
       label("Запустить локальную службу для холста?", "Start the local service for Canvas?"),
       label("Откроется рабочая папка и возобновится настроенный обмен. Автозапуск не изменится.",
             "The workspace will open and configured sync will resume. Startup settings stay unchanged."),
@@ -715,13 +1182,19 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
     enableCanvas(openWorkspace)
   }
   func enableCanvas(_ open: @escaping () -> Void) {
+    openPlugin("atlas.canvas", open: open)
+  }
+  private func openPlugin(_ id: String, open: @escaping () async throws -> Void) {
     performAction { [self] in
       do {
         try await reload()
-        if !canvasEnabled {
-          guard try await enable(["atlas.canvas"]) else { return }
+        guard let plugin = await candidate(id) else {
+          throw PluginFailure(message: feedNotice.isEmpty
+            ? label("Плагин недоступен. Проверьте обновления.", "Plugin unavailable. Check for updates.")
+            : feedNotice)
         }
-        open()
+        guard try await activate(plugin) else { return }
+        try await open()
       } catch {
         showWindow(nil)
         throw error
@@ -730,18 +1203,9 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
   }
   @objc private func openReader() { openArtifacts() }
   func openArtifacts(_ id: String? = nil, importFile: Bool = false) {
-    performAction { [self] in
-      do {
-        try await reload()
-        if !catalog.plugins.contains(where: { $0.manifest.id == "atlas.artifacts" && $0.enabled }) {
-          guard try await enable(["atlas.artifacts"]) else { return }
-        }
-        try await presentReader(id)
-        if importFile { artifacts?.importHTML() }
-      } catch {
-        showWindow(nil)
-        throw error
-      }
+    openPlugin("atlas.artifacts") { [self] in
+      try await presentReader(id)
+      if importFile { artifacts?.importHTML() }
     }
   }
 
@@ -769,35 +1233,49 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
     show(from: NSApp.keyWindow)
   }
   @objc private func checkUpdates() {
-    showUpdates()
+    if !usesDownloads { showUpdates() }
     checkFeed(manual: true)
   }
   func checkFeed(manual: Bool) {
     guard !checking else { return }
-    checking = true
-    Task {
+    checkedAtLaunch = true
+    feedFailed = false
+    feedNotice = label("Загружаю список плагинов…", "Loading plugins…")
+    feedTask = Task {
       defer {
-        checking = false
+        feedTask = nil
         render()
       }
       do {
         let info = try await host.catalog()
-        guard let feed = info.feed, feed.configured else { return }
-        if !manual && Date().timeIntervalSince1970 - feed.checked < 43200 { return }
-        feedNotice = label("Проверяю GitHub…", "Checking GitHub…")
-        if window?.isVisible == true { render() }
-        let stopped = try await PluginDownloads(state: state).refresh(host)
+        guard let feed = info.feed, feed.configured else {
+          feedNotice = label("В этой версии можно установить только плагины из папки.",
+                             "This build can only install plugins from a folder.")
+          return
+        }
+        if !manual && !feed.expired && !feed.invalid && Date().timeIntervalSince1970 - feed.checked < 43200 {
+          feedNotice = ""
+          return
+        }
+        let stopped = try await downloads.refresh(host)
         feedNotice =
           stopped.isEmpty
           ? ""
-          : label("Отозваны выпуски · ", "Revoked releases · ") + stopped.joined(separator: ", ")
-        try await reload(revoked: stopped)
+          : label("Разработчик отозвал некоторые версии. Проверьте обновления.",
+                  "Some releases were revoked. Check for updates.")
+        do { try await reload(revoked: stopped) }
+        catch { feedNotice = error.localizedDescription }
       } catch {
-        feedNotice = label(
-          "Проверка не удалась. Сохранён последний проверенный список.",
-          "Check failed. Keeping the last verified list.")
+        feedFailed = true
+        feedNotice = (catalog.feed?.checked ?? 0) > 0
+          ? label("Не удалось обновить список. Показаны последние проверенные плагины.",
+                  "Couldn’t refresh. Showing the last verified list.")
+          : label("Не удалось получить список плагинов. Проверьте интернет и повторите.",
+                  "Couldn’t load plugins. Check your connection and try again.")
+        checkButton.toolTip = error.localizedDescription
       }
     }
+    if window?.isVisible == true { render() }
   }
   private func renderUpdates() {
     guard let feed = catalog.feed else { return }
@@ -863,58 +1341,57 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
     }
   }
   @objc private func update(_ sender: NSButton) {
+    guard !busy else { return }
     let id = sender.identifier?.rawValue ?? ""
     let offers =
       catalog.feed?.releases.filter {
         $0.compatible && (id.isEmpty ? $0.installed : $0.release.manifest.id == id)
       } ?? []
     guard !offers.isEmpty else { return }
-    let ids = offers.map { $0.release.manifest.id }
-    if (ids.contains("atlas.canvas") && canvasCount()>0)
-      || (ids.contains("atlas.artifacts") && artifacts != nil)
-      || (ids.contains("atlas.selection") && panel?.window?.isVisible == true)
-    {
-      status.stringValue = label(
-        "Закройте окно этого плагина и повторите обновление. Ввод сохранён в открытом окне.",
-        "Close this plugin and retry. Live input is still in the open window.")
-      return
+    let ids = Set(offers.map { $0.release.manifest.id })
+    guard canReplace(ids) else { return }
+    let download = downloadSize(offers, ids: ids)
+    var enable: [String] = []
+    if usesDownloads, let offer = offers.first, !offer.installed {
+      let plugin = offer.release.manifest
+      let alert = NSAlert()
+      alert.messageText = label("Установить «\(plugin.name)»?", "Install \(plugin.name)?")
+      alert.informativeText = purpose(plugin) + "\n\n" + download
+        + label("\n\nЕсли только скачать, плагин останется выключенным.", "\n\nDownload only keeps this plugin turned off.")
+      alert.addButton(withTitle: label("Установить и включить", "Install and enable"))
+      alert.addButton(withTitle: label("Только скачать", "Download only"))
+      alert.addButton(withTitle: label("Отмена", "Cancel"))
+      switch alert.runModal() {
+      case .alertFirstButtonReturn: enable = [id]
+      case .alertSecondButtonReturn: break
+      default: return
+      }
+    } else {
+      let summary = offers.map { $0.release.manifest.name + " · " + purpose($0.release.manifest) }
+      guard confirm(label("Обновить плагины?", "Update plugins?"),
+                    summary.joined(separator: "\n") + "\n\n" + download,
+                    label("Установить", "Install")) else { return }
     }
-    let summary = offers.map {
-      $0.release.manifest.name + " " + $0.release.manifest.version + " · "
-        + $0.release.manifest.permissions.joined(separator: ", ")
-    }.joined(separator: "\n")
-    let size = offers.reduce(Int64(0)) { $0 + Int64($1.release.size) }
-    guard
-      confirm(
-        label("Установить без перезапуска?", "Install without restarting?"),
-        summary + "\n" + ByteCountFormatter.string(fromByteCount: size, countStyle: .file),
-        label("Установить", "Install"))
-    else { return }
     performAction { [self] in
-      status.stringValue = label("Проверяю пакеты…", "Checking packages…")
-      for offer in offers { try await PluginDownloads(state: state).stage(offer, host: host) }
-      let approved = Dictionary(
-        uniqueKeysWithValues: offers.map { ($0.release.manifest.id, $0.release.sha256) })
-      if ids.contains("atlas.library") { try await flushLibraries() }
-      _ = try await host.run("update", ["approved": approved])
-      filters.selectItem(at: 0)
-      try await reload()
-      status.stringValue = label(
-        "Установлено. Прежние настройки сохранены.", "Installed. Previous preferences retained.")
+      try await installReleases(offers, enable: enable)
+      if let offer = offers.first, !offer.installed {
+        let name = offer.release.manifest.name
+        status.stringValue = enable.isEmpty
+          ? label("«\(name)» установлен и выключен.", "\(name) was installed and is off.")
+          : label("«\(name)» установлен и включён.", "\(name) was installed and is on.")
+      } else {
+        status.stringValue = label(
+          "Обновление завершено. Ваши настройки сохранены.", "Updated. Your preferences were kept.")
+      }
     }
   }
   @objc private func rollback(_ sender: NSMenuItem) {
     guard let id = sender.representedObject as? String else { return }
-    if (id == "atlas.canvas" && canvasCount()>0)
-      || (id == "atlas.artifacts" && artifacts != nil)
-      || (id == "atlas.selection" && panel?.window?.isVisible == true)
-    {
-      status.stringValue = label("Сначала закройте окно плагина.", "Close the plugin window first.")
-      return
-    }
+    guard canReplace([id]) else { return }
     guard
       confirm(
-        label("Вернуть прежний выпуск?", "Restore previous release?"), id,
+        label("Вернуть прежнюю версию?", "Restore previous release?"),
+        catalog.plugins.first(where: { $0.manifest.id == id })?.manifest.name ?? "",
         label("Вернуть", "Restore"))
     else { return }
     performAction { [self] in

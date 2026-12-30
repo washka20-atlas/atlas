@@ -258,6 +258,10 @@ window.atlasConnect = (() => {
     input.placeholder='atlas://invite#…';input.spellcheck=false;label.append(input);
     screen('Войти по приглашению',el('h3','','Вставьте ссылку от владельца'),note('Атлас сначала проверит формат ссылки на этом Mac. До вашего подтверждения соединения с сервером не будет.'),label);
     const next=primary('Проверить приглашение',()=>previewInvitation(ctx,input.value.trim()));
+    // Pasting a complete invitation only parses it locally. Joining still requires consent.
+    input.oninput=e=>{
+      if(e.inputType==='insertFromPaste'&&/^atlas:\/\/invite#[^\s]+$/.test(input.value.trim()))next.click();
+    };
     input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();next.click();}};
     footer.append(button('Отмена',()=>dialog.close()),next);
   }

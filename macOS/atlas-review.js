@@ -66,7 +66,13 @@
   const legacy=panel.querySelector('button.primary');
   legacy.hidden=!toolsEnabled;
   legacy.className='review-legacy';legacy.textContent='Замечание для MCP';
-  prefs.append(resolved,configure);
+  const extra=el('details','review-extra'),summary=el('summary','','Ещё');
+  extra.append(summary,configure,legacy);
+  extra.addEventListener('keydown',e=>{
+    if(e.key==='Escape'&&extra.open){e.preventDefault();e.stopPropagation();extra.open=false;summary.focus();}
+  });
+  panel.addEventListener('close',()=>{extra.open=false;});
+  prefs.append(resolved,extra);
   list.before(prefs,threads);panel.querySelector('footer').append(create);
   create.onclick=()=>{panel.close();discussPoint();};
   let view,stamp='';
@@ -133,7 +139,7 @@
     caption();
     document.querySelectorAll('.review-pin').forEach(n=>n.remove());
     list.replaceChildren();
-    if(!notes.length)list.append(el('p','','Здесь появятся замечания к элементам этого холста.'));
+    if(!notes.length)list.append(el('p','','Нажмите «Добавить комментарий» и выберите место на холсте.'));
     notes.forEach((note,i)=>{
       const s=records.get(note.screen_id);
       const status={open:'В работе',review:'На проверке',done:'Принято'}[note.status||'open'];

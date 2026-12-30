@@ -126,6 +126,15 @@ async function seed(host) {
     await filter.selectOption('board');
     await button('Восстановить «Сохранить холст»').waitFor();
     assert.ok(await page.locator('.empty-trash').isDisabled());
+    assert.ok(await button('Удалить навсегда «Сохранить холст»').isDisabled());
+    const {ticket}=(await host.api('library-meta?id=keep')).value;
+    const denied=await fetch(host.origin+'/api/library-meta?id=keep',{
+      method:'POST',headers:{'X-Atlas-Client':'1','Content-Type':'application/json'},
+      body:JSON.stringify({purge:true,ticket}),
+    });
+    assert.equal(denied.status,403);
+    assert.equal((await denied.json()).error,'Обработчик документа отключён.');
+    assert.equal((await host.api('items?id=keep')).value.title,'Сохранить холст');
 
     await page.goto('about:blank');
     const {hash}=registry({action:'canvasStatus'});

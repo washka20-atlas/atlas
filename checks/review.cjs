@@ -52,6 +52,11 @@ function context(state,name='get_review_context',args={}){
           assert.deepEqual(context(state),{selected:null,board_id:null,comments:[]});
         }
         await page.locator('#reviewButton').click();
+        const more=page.locator('.review-dialog[open] .review-extra summary');
+        await more.click();
+        await more.press('Escape');
+        assert.ok(await page.locator('.review-dialog[open]').isVisible());
+        await more.click();
         await page.getByRole('button',{name:'Замечание для MCP'}).click();
         await clickTarget();
         await page.getByLabel('Что поправить?').fill(live?'Проверить подпись после нажатия':'Сократить подпись кнопки');
@@ -127,6 +132,7 @@ function context(state,name='get_review_context',args={}){
       }
       await page.goto(origin+'/examples/live.html');await page.locator('.card').first().waitFor();
       await page.locator('#reviewButton').click();
+      await page.locator('.review-dialog[open] .review-extra summary').click();
       await page.getByRole('button',{name:'Замечание для MCP'}).waitFor();
       assert.equal(await page.locator('.review-row').count(),0);
       assert.equal(context(state).selected.id,bound.id);

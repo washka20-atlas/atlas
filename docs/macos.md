@@ -1,10 +1,12 @@
 # Atlas for macOS
 
-Atlas runs on macOS 14 or later. Each build targets one CPU architecture. Use an arm64 build for Apple silicon or an x86_64 build for Intel. The app includes its local library service, Python runtime, relay helper, optional internet transport and task tools. You do not need Python, Go, or Docker on the computer running the app.
+Atlas runs on macOS 14 or later. Each build targets one CPU architecture. Use an arm64 build for Apple silicon or an x86_64 build for Intel. Starting with 0.5.1 the app opens in the plugin manager on a new Mac. Choose **Create board** or **Open HTML** to download the required tools, or use **All plugins** to choose individual plugins. The first download needs access to GitHub. You can reopen installed local tools offline.
+
+Updating an existing profile keeps documents and plugin choices. Download the matching shared files when prompted. Disable a plugin to keep it installed. Remove it to reclaim its files or remove all plugins to go back to the initial setup. Removing the last plugin using a shared component also removes that component. Removing settings is a separate choice. Your documents stay on this Mac.
 
 ## Install from a disk image
 
-1. Find the [latest stable release](https://github.com/washka20/atlas/releases/latest). Download the DMG ending in `arm64` for Apple silicon or `x86_64` for Intel. Compare its SHA-256 digest with the checksum list on the release page. For 0.4.6, use [SHA256SUMS-0.4.6](https://github.com/washka20/atlas/releases/download/v0.4.6/SHA256SUMS-0.4.6) for both Mac builds. The [build instructions](#build-from-a-trusted-checkout) are also available.
+1. Find the [latest stable release](https://github.com/washka20/atlas/releases/latest). Download the DMG ending in `arm64` for Apple silicon or `x86_64` for Intel. Compare its SHA-256 digest with the checksum list on the release page. The [build instructions](#build-from-a-trusted-checkout) are also available.
 2. Open the image in Finder and drag `Атлас.app` to Applications. Finder may display the app as Atlas in English. Eject the image and open the copy in Applications.
 3. Complete [first-run setup and practice](first-run.md) if prompted. For an existing library, choose **Tutorial** to try the lesson. Choose **Settings → Appearance and controls** at any time. Switch language and theme manually or follow macOS. The illustration, canvas mark, browser icon and running Dock icon respond to the theme. The file icon in Finder uses the standard light artwork. The initial language follows macOS, with English as the fallback. Application menus, toolbar labels and tooltips update without reopening your board. Parts of the system file chooser and privacy dialogs follow macOS language settings.
 4. Work locally or join a project with an invitation. The [Linux service](linux.md) is optional for local work. [Model connections](providers.md) are configured separately on each Mac.
@@ -71,22 +73,22 @@ Run the build on a Mac with the target CPU architecture and matching Swift and G
 | Location under `Атлас.app/Contents/` | Purpose |
 |---|---|
 | `MacOS/Atlas` | Native AppKit window and WebKit navigation |
-| `MacOS/atlas-host` | Local service launched over a private process pipe |
-| `MacOS/atlas-sync` | Native relay executable passed as `ATLAS_RELAY_BINARY` |
-| `MacOS/atlas-internet` | Opt-in iroh transport passed as `ATLAS_INTERNET_BINARY` |
-| `MacOS/atlas-host tools` | [Task CLI and stdio MCP server](team-tools.md) |
-| `Frameworks/` | Embedded Python runtime, native modules, and PyInstaller links |
-| `Resources/ROOT/` | Packaged viewer, library, UI assets, and demonstration files |
+| `MacOS/atlas-core` | Rust core, local data and plugin registry |
+| `Frameworks/` | Sparkle for application updates |
+| `Resources/Components.json` | Names, sizes and hashes for this build’s downloads |
 
-The build takes the demo workspace and examples from the Git revision at `HEAD`. It excludes the user's working library, local database, exports, artifacts, and generated catalog. Package links must be preserved during copying. Distribute the verified disk image instead of uploading a bare app directory.
+The desktop archive contains the local host, its private Python runtime and the viewer assets. Library, Canvas, HTML and optional services share these files. The team archive contains the relay and internet transport. Both live outside the app in the local profile after installation. The core verifies the component manifest and the downloaded files. Independent plugin updates come from the signed catalog. The desktop and team archives must match their exact application build and CPU.
 
 ## Smoke test with an isolated library
 
-From the repository root, verify that the embedded services start, read their packaged assets, handle a temporary task and stop cleanly. The upgrade probe uses the original public Git revision and needs a full clone. The optional Dock probe requires a Mac GUI session.
+Check the minimal app and its two archives together. Build a separate test-only bundle for the legacy upgrade and Dock probes. The upgrade probe requires a full clone. The optional Dock probe requires a Mac GUI session.
 
 ```sh
-"$ATLAS_PYTHON" -B checks/macos-smoke.py "$out/Атлас.app" --upgrade
-"$ATLAS_PYTHON" -B checks/macos-smoke.py "$out/Атлас.app" --dock
+"$ATLAS_PYTHON" -B checks/minimal-install.py "$out/Атлас.app"
+fixture=$(mktemp -d)
+ATLAS_TESTING=1 ATLAS_BUNDLED_FIXTURE=1 macOS/build.sh "$fixture"
+"$ATLAS_PYTHON" -B checks/macos-smoke.py "$fixture/Атлас.app" --upgrade
+"$ATLAS_PYTHON" -B checks/macos-smoke.py "$fixture/Атлас.app" --dock
 ```
 
 For a manual check, launch the built executable directly with a fresh temporary state directory. This uses a random loopback port, in-memory website data, and the testing profile. Keep test credentials and invitations separate from real accounts.

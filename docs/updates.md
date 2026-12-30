@@ -50,16 +50,16 @@ Only a release maintainer with access to the project’s signing account can sig
 
 1. Increase `CFBundleVersion` and `CFBundleShortVersionString` in [Info.plist](../macOS/Info.plist). Update [ReleaseNotes.json](../macOS/ReleaseNotes.json) in both languages and keep package metadata and Linux release inputs aligned.
 2. Test the exact commit and wait for every [CI job](https://github.com/washka20/atlas/actions/workflows/ci.yml) to pass. Retain the SHA, architecture and checksums for both disk images. Include the two Linux archives from that run.
-3. Place the verified images in a private staging directory. Name them `Atlas-VERSION-macOS-arm64.dmg` and `Atlas-VERSION-macOS-x86_64.dmg` using the new numeric version. From the clean checkout of the tested commit, run the following command on the signing Mac.
+3. Place the verified images in a private staging directory. Name them `Atlas-VERSION-macOS-arm64.dmg` and `Atlas-VERSION-macOS-x86_64.dmg` using the new numeric version. Copy the matching `Atlas-desktop-VERSION-macOS-ARCH.tar.gz` and `Atlas-team-VERSION-macOS-ARCH.tar.gz` next to each image. The hashes in each app are specific to its archives. From the clean checkout of the tested commit, run the following command on the signing Mac.
 
 ```sh
 python3 -B macOS/release_feed.py "$staging"
 ```
 
 4. The tool mounts each image read-only and checks the application signature, bundled update framework, application metadata, public key, CPU, UI assets and release notes. It signs each DMG reference and both appcasts with Sparkle’s `sign_update`. The tool creates `release.md` and the two signed XML files. It does not publish them.
-5. Prepare a GitHub **draft** for tag `vVERSION` on the verified SHA. Use `release.md` as the description. Attach both images, both signed feeds, both Linux archives and a SHA-256 manifest. Verify the uploaded files before making the draft the latest stable release.
+5. Prepare a GitHub **draft** for tag `vVERSION` on the verified SHA. Use `release.md` as the description. Attach both images, both pairs of component archives, both signed feeds, both Linux archives and a SHA-256 manifest. Verify the uploaded files before making the draft the latest stable release.
 6. Confirm both latest-feed URLs and verify signatures on the downloaded files. Keep previously published assets immutable. Use a new version and build number for a correction.
 
-For a public beta, use the same release metadata and signatures. Mark it as a GitHub prerelease and leave the latest stable release unchanged. Publish a new version and build number for a different binary. If a tested beta becomes stable without changes, promote that same release.
+For a public beta, use the same release metadata and signatures. After local checks pass, you can publish the tested architecture with its feed and both components while CI runs. Wait for every CI job on the exact tag before promoting it to stable. Mark it as a GitHub prerelease and leave the latest stable release unchanged. Publish a new version and build number for a different binary. If a tested beta becomes stable without changes, promote that same release.
 
 A commit, a CI artifact or an unsigned GitHub post by itself cannot deliver an in-app update. Only the release with its verified feed can do that.

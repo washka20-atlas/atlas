@@ -40,6 +40,10 @@ def checked_flags(flags, names):
     return flags
 
 
+def packaged_core():
+    return Path(os.environ.get('ATLAS_TRUSTED_CORE') or Path(sys.executable).with_name('atlas-core'))
+
+
 def service_flags(server):
     if getattr(server,'canvas_core',None):
         return checked_flags(plugin_request(server,'services'),SERVICES)
@@ -440,8 +444,12 @@ class Handler(BaseHTTPRequestHandler):
             # Only the bundled first-party code may run in the browser's page world.
             # Independently downloaded versions use WKContentWorld in the Mac app.
             code=plugin_request(self.server,name+'Panel')
-            package=self.server.canvas_core.parent.parent/f'Resources/atlas.{name}.atlasplugin'
-            if not package.is_file() or package.is_symlink() or package.stat().st_size>4*1024*1024 or hashlib.sha256(package.read_bytes()).hexdigest()!=code['hash']:
+            if getattr(sys,'frozen',False) and os.environ.get('ATLAS_COMPONENT_PROFILE'):
+                expected=json.loads((self.server.assets.parent/'BrowserPins.json').read_bytes()).get(name)
+            else:
+                package=self.server.canvas_core.parent.parent/f'Resources/atlas.{name}.atlasplugin'
+                expected=hashlib.sha256(package.read_bytes()).hexdigest() if package.is_file() and not package.is_symlink() and package.stat().st_size<=4*1024*1024 else None
+            if expected!=code['hash']:
                 raise Problem(409,'Откройте обновлённый плагин в приложении Атлас.')
             return code
         if path=='/api/backups':
@@ -662,6 +670,8 @@ class Handler(BaseHTTPRequestHandler):
                     value={k:value[k] for k in ('text','writer','seq')}
                 elif space=='library-meta':
                     old=json.loads(row['body']) if row else {'id':key}
+                    if 'expectedRev' in obj and (type(obj['expectedRev']) is not int or obj['expectedRev']!=rev):
+                        raise Problem(409,'Проект изменился в другом окне.')
                     if set(obj) in ({'purge','ticket'},{'purge','ticket','snapshot'}) and obj['purge'] is True:
                         if old.get('purged'):return {'rev':rev}
                         if not old.get('trashed') or old.get('ticket')!=obj['ticket']:
@@ -673,6 +683,10 @@ class Handler(BaseHTTPRequestHandler):
                             if obj['snapshot']!=dict(rev=revision(variants.storage_space('items',key),key),
                                     draftRev=revision('drafts','atlas-library-view:/index.html:'+key+':draft')):
                                 raise Problem(409,'Документ изменился. Проверьте его перед удалением.')
+                        if getattr(self.server,'canvas_core',None):
+                            handler='artifacts' if standalone_artifact(self.server,key) else 'canvas'
+                            if not plugin_request(self.server,'handlers').get(handler):
+                                raise Problem(403,'Обработчик документа отключён.')
                         team.purge(db,key)
                         # Files and the built-in viewer remain on disk. Discard library-owned data.
                         removed=db.execute("DELETE FROM records WHERE space IN ('items','team-items') AND k=?",(key,)).rowcount
@@ -700,17 +714,29 @@ class Handler(BaseHTTPRequestHandler):
                         db.execute("UPDATE records SET body=?,rev=? WHERE space='library-meta' AND k=?",(encoded({'id':key,'purged':True}),rev+1,key))
                         return {'rev':rev+1}
                     if old.get('purged'):raise Problem(410,'Элемент удалён из библиотеки.')
-                    if not obj or set(obj)-{'title','trashed'}:
+                    if not {'title','trashed'}.intersection(obj) or set(obj)-{'title','trashed','expectedRev','confirmStop'}:
+                        raise Problem(400,'Неизвестная настройка карточки.')
+                    if 'confirmStop' in obj and (obj['confirmStop']!=key or obj.get('trashed') is not True or 'expectedRev' not in obj):
                         raise Problem(400,'Неизвестная настройка карточки.')
                     value=old
                     if 'title' in obj:
                         title=obj['title']
-                        if not isinstance(title,str) or not 1<=len(title.strip())<=160:
+                        if title is None and 'expectedRev' in obj:
+                            value.pop('title',None)
+                        elif not isinstance(title,str) or not 1<=len(title.strip())<=160:
                             raise Problem(400,'Введите название длиной до 160 символов.')
-                        value['title']=title.strip()
+                        else:value['title']=title.strip()
                     if 'trashed' in obj:
                         if not isinstance(obj['trashed'],bool):raise Problem(400,'Некорректное состояние корзины.')
                         if obj['trashed'] and not value.get('trashed'):
+                            from team_jobs import FINAL
+                            if 'confirmStop' not in obj and db.execute("""
+                                SELECT 1 FROM team_keys WHERE board=?1
+                                UNION ALL SELECT 1 FROM team_auto WHERE board=?1
+                                UNION ALL SELECT 1 FROM team_jobs WHERE board=?1 AND executor=?2
+                                  AND state NOT IN (SELECT value FROM json_each(?3)) LIMIT 1
+                            """,(key,team.store.actor(db,key),json.dumps(sorted(FINAL)))).fetchone():
+                                raise Problem(409,'Незавершённые задания на этом Mac будут отменены, а доступ инструментов отозван. Восстановление проекта не вернёт их.')
                             team.jobs.stop_board(db,key)
                             value['ticket']=str(uuid.uuid4())
                         if not obj['trashed']:value.pop('ticket',None)
@@ -782,6 +808,12 @@ def main():
     root=args.root.resolve();state=args.state.resolve();state.mkdir(parents=True,exist_ok=True)
     assets=root
     frozen=getattr(sys,'frozen',False)
+    if frozen and os.environ.get('ATLAS_COMPONENT_PROFILE'):
+        from types import SimpleNamespace
+        flags=plugin_request(SimpleNamespace(database=state/'library.sqlite3',canvas_core=packaged_core()),'runtime')
+        handlers=checked_flags(flags['handlers'],HANDLERS)
+        if not (handlers['library'] or handlers['canvas'] or any(checked_flags(flags['services'],SERVICES).values())):
+            raise SystemExit('Откройте плагин в Атласе, чтобы начать работу.')
     if not frozen:sys.path.insert(0,str(root))
     import bridge,catalog
     migration.protect(state/'library.sqlite3')
@@ -812,7 +844,7 @@ def main():
         server=LoopbackServer(('127.0.0.1',0),Handler)
     server.assets=assets;server.catalog_path=catalog_path;server.state=state
     if frozen:
-        server.canvas_core=Path(sys.executable).with_name('atlas-core')
+        server.canvas_core=packaged_core()
     elif not frozen and os.environ.get('ATLAS_TESTING')=='1' and os.environ.get('ATLAS_CORE_BINARY'):
         server.canvas_core=Path(os.environ['ATLAS_CORE_BINARY']).resolve(strict=True)
     server.root=root;server.database=state/'library.sqlite3';server.bridge=bridge;server.catalog=catalog;server.workspace_lock=threading.Lock()
@@ -868,7 +900,7 @@ if __name__=='__main__':
             flags={}
             if getattr(sys,'frozen',False):
                 from types import SimpleNamespace
-                flags=service_flags(SimpleNamespace(database=database,canvas_core=Path(sys.executable).with_name('atlas-core')))
+                flags=service_flags(SimpleNamespace(database=database,canvas_core=packaged_core()))
                 if not flags['tools']:raise ValueError('Инструменты выключены на этом Mac.')
                 if request.get('name')=='mark_comment_ready' and not flags['discussions']:
                     raise ValueError('Обсуждения выключены на этом Mac.')

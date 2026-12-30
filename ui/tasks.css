@@ -92,6 +92,13 @@
 #atlasTasks .aq-head{border-block:1px solid var(--ws-border);background:var(--ws-sheet)}
 #atlasTasks .aq-head+.aq-body .aq-request:first-child{border-top:none}
 #atlasTasks .aq-heading .aq-line.aq-options{margin-inline-start:auto}
+#atlasTasks .aq-more{position:relative}
+#atlasTasks .aq-more summary{display:flex;align-items:center;gap:6px;min-height:36px;border-radius:8px;padding:5px 10px;cursor:pointer;font-weight:550}
+#atlasTasks .aq-more summary::after{content:"⌄"}
+#atlasTasks .aq-more[open] summary,#atlasTasks .aq-more summary:hover{background:var(--ws-field)}
+#atlasTasks .aq-extra{position:absolute;inset:auto 0 auto auto;z-index:5;display:grid;gap:4px;padding:6px;background:var(--surface);border:1px solid var(--line);border-radius:11px;width:min(264px,72vw);box-shadow:0 6px 20px var(--shadow)}
+#atlasTasks .aq-extra button.aq-action{border:0;justify-content:flex-start;text-align:left;white-space:normal}
+#atlasTasks .aq-options [hidden]{display:none}
 #library #atlasTasks .aq-heading{justify-content:end;gap:6px}
 @media(min-width:1040px){
   #library #hub-stream:has(#atlasTasks:not([hidden])) .feed-tools{justify-content:start;padding-inline-end:370px;margin-bottom:0}

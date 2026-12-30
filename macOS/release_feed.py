@@ -1,5 +1,6 @@
 """Verify the two Mac installers, then sign their Sparkle feeds using the release Mac's Keychain."""
 import argparse
+from hashlib import sha256
 from base64 import b64decode
 from contextlib import contextmanager
 from email.utils import formatdate
@@ -9,6 +10,7 @@ import plistlib
 import re
 import subprocess
 import tempfile
+import tarfile
 from xml.etree import ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -106,7 +108,37 @@ def mount(image):
             subprocess.run(['diskutil','eject',name],check=True)
 
 
-def verify_bundle(app, data, info, arch, tools):
+def verify_downloads(contents, folder, version, arch):
+    resources = contents/'Resources'
+    require(not (resources/'ROOT').exists() and not list(resources.glob('*.atlasplugin')),
+            'The minimal app contains workspace assets')
+    require({p.name for p in (contents/'MacOS').iterdir()} == {'Atlas','atlas-core'}, 'Unexpected executables')
+    require({p.name for p in (contents/'Frameworks').iterdir()} == {'Sparkle.framework'}, 'Unexpected runtime')
+    keys = [line.split('=',1)[1] for line in (APP/'publisher-keys.txt').read_text().splitlines()]
+    binary = (contents/'MacOS/atlas-core').read_bytes()
+    require(len(set(keys))==2 and all(re.fullmatch('[a-f0-9]{64}',k) and k.encode() in binary for k in keys),
+            'Unexpected publisher keys')
+    manifest = json.loads((resources/'Components.json').read_bytes())
+    require(set(manifest)=={'desktop','team'}, 'Incomplete component metadata')
+    for kind, asset in manifest.items():
+        name=f'Atlas-{kind}-{version}-macOS-{arch}.tar.gz'
+        path=folder/name
+        require(asset['file']==name and path.is_file() and not path.is_symlink() and
+                path.stat().st_size==asset['size'] and sha256(path.read_bytes()).hexdigest()==asset['sha256'],
+                'Missing or changed component '+name)
+        if kind=='desktop':
+            with tarfile.open(path,'r:gz') as archive:
+                files=[ROOT/'index.html',ROOT/'examples/live.html',ROOT/'library.js',
+                       *[p for p in (ROOT/'ui').iterdir() if p.suffix in ('.js','.css','.ttf','.png')]]
+                for file in files:
+                    require(archive.extractfile('Resources/ROOT/'+file.relative_to(ROOT).as_posix()).read()==file.read_bytes(),
+                            'Outdated asset '+file.name)
+                for file in ('atlas-host.js','atlas-review.js','atlas-review.css'):
+                    require(archive.extractfile('MacOS/_internal/'+file).read()==(APP/file).read_bytes(),
+                            'Outdated asset '+file)
+
+
+def verify_bundle(app, data, info, arch, tools, folder=None):
     subprocess.run(['codesign','--verify','--deep','--strict',app],check=True)
     contents = app / 'Contents'
     actual = plistlib.loads((contents/'Info.plist').read_bytes())
@@ -115,12 +147,16 @@ def verify_bundle(app, data, info, arch, tools):
                 'LSMinimumSystemVersion','SURequireSignedFeed','SURequireFeedBundleIdentifier','SUVerifyUpdateBeforeExtraction'):
         require(actual.get(key) == info[key], 'Unexpected ' + key)
     require(json.loads((contents/'Resources/ReleaseNotes.json').read_text()) == data, 'Release notes differ')
-    for binary in ('Atlas','atlas-core','atlas-host','atlas-sync','atlas-internet'):
+    minimal = tuple(map(int,data['version'].split('.'))) >= (0,5,1)
+    for binary in (('Atlas','atlas-core') if minimal else ('Atlas','atlas-core','atlas-host','atlas-sync','atlas-internet')):
         subprocess.run(['xcrun','lipo',contents/'MacOS'/binary,'-verify_arch',arch],check=True)
     framework = Path('Sparkle.framework/Sparkle')
     require((contents/'Frameworks'/framework).read_bytes() == (tools/framework).read_bytes(), 'Unexpected framework')
     assets = contents/'Resources/ROOT'
     require(not (contents/'Resources/AtlasPluginDevelopment').exists(), 'Development plugins enabled')
+    if minimal:
+        verify_downloads(contents,folder,data['version'],arch)
+        return
     if tuple(map(int,actual['CFBundleShortVersionString'].split('.'))) >= (0,5,0):
         require((contents/'Resources/atlas.artifacts.atlasplugin').is_file(), 'Missing offline viewer')
         require((contents/'Resources/atlas.canvas.atlasplugin').is_file(), 'Missing canvas')
@@ -152,7 +188,7 @@ def prepare(folder):
             subprocess.run(['hdiutil','verify',image],check=True,stdout=subprocess.DEVNULL)
             subprocess.run(['codesign','--verify',image],check=True)
             with mount(image) as app:
-                verify_bundle(app,data,info,arch,tools)
+                verify_bundle(app,data,info,arch,tools,folder)
         key = subprocess.check_output([tools/'bin/generate_keys','--account',ACCOUNT,'-p'],text=True).strip()
         require(key == info['SUPublicEDKey'],'The Keychain account does not match the application')
         sign = [tools/'bin/sign_update','--account',ACCOUNT]

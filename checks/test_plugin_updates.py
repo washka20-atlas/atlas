@@ -1,5 +1,6 @@
 """Signed release feeds against a temporary core and disposable profiles, without a network."""
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import unittest
@@ -52,17 +54,23 @@ class PluginUpdates(unittest.TestCase):
         cls.addClassCleanup(target.cleanup)
         cls.publisher = SigningKey.generate()
         cls.catalog = SigningKey.generate()
-        env = dict(os.environ, CARGO_TARGET_DIR=target.name,
+        cls.target = Path(target.name)
+        cls.minimal = cls.build(cls.target / 'minimal')
+        names = [ART, CANVAS, LIBRARY] + ['atlas.' + key for key in SERVICES]
+        cls.binary = cls.build(cls.target / 'fixture', {n: package(n, '0.1.0') for n in names})
+
+    @classmethod
+    def build(cls, destination, bundles=None, core=ROOT / 'core'):
+        env = {k: v for k, v in os.environ.items() if not (k.startswith('ATLAS_') and k.endswith('_HASH'))}
+        env.update(CARGO_TARGET_DIR=str(cls.target),
                    ATLAS_CATALOG_PUBLIC_KEY=bytes(cls.catalog.verify_key).hex(),
                    ATLAS_PLUGIN_PUBLIC_KEY=bytes(cls.publisher.verify_key).hex())
-        env['ATLAS_ARTIFACTS_HASH'] = hashlib.sha256(package(ART, '0.1.0')).hexdigest()
-        env['ATLAS_CANVAS_HASH'] = hashlib.sha256(package(CANVAS, '0.1.0')).hexdigest()
-        env['ATLAS_LIBRARY_HASH'] = hashlib.sha256(package(LIBRARY, '0.1.0')).hexdigest()
-        for key in SERVICES:
-            env['ATLAS_' + key.upper() + '_HASH'] = hashlib.sha256(package('atlas.' + key, '0.1.0')).hexdigest()
+        for name, data in (bundles or {}).items():
+            env['ATLAS_' + name.removeprefix('atlas.').upper() + '_HASH'] = hashlib.sha256(data).hexdigest()
         subprocess.run(['cargo', 'build', '--offline', '--locked', '--quiet',
-                        '--manifest-path', ROOT / 'core/Cargo.toml'], check=True, timeout=240, env=env)
-        cls.binary = Path(target.name) / 'debug/atlas-core'
+                        '--manifest-path', core / 'Cargo.toml'], check=True, timeout=240, env=env)
+        destination.mkdir(exist_ok=True)
+        return Path(shutil.copy2(cls.target / 'debug/atlas-core', destination))
 
     def setUp(self):
         profile = tempfile.TemporaryDirectory()
@@ -102,9 +110,9 @@ class PluginUpdates(unittest.TestCase):
         (self.stage / 'index.json.sig').write_bytes(self.catalog.sign(data).signature)
         return self.call('refreshIndex', deny=deny)
 
-    def update(self, *releases, deny=False):
+    def update(self, *releases, deny=False, **options):
         approved = {r['manifest']['id']: r['sha256'] for r in releases}
-        self.call('update', approved=approved, deny=deny)
+        self.call('update', approved=approved, deny=deny, **options)
 
     def installed(self, release, enabled=False):
         items = self.call('catalog')['plugins']
@@ -112,6 +120,182 @@ class PluginUpdates(unittest.TestCase):
         self.assertTrue(items[0]['installed'])
         self.assertEqual(items[0]['hash'], release['sha256'])
         self.assertEqual(items[0]['enabled'], enabled)
+
+    def test_minimal_registry_requires_explicit_install_and_enable(self):
+        self.binary = self.minimal
+        self.assertEqual(self.call('catalog')['plugins'], [])
+        self.assertFalse(any(self.call('services').values()))
+        self.assertFalse(any(self.call('handlers').values()))
+        self.call('plan', ids=[ART], deny=True)
+        first = self.release('1.0.0')
+        service = self.release('1.0.0', 'atlas.tasks')
+        self.index(first, service)
+        self.call('checkPackage', hash=first['sha256'])
+        self.update(first, enable=[ART, 'atlas.tasks'], deny=True)
+        self.update(first, service, enable=[ART, ART], deny=True)
+        self.update(first, service, enable=[CANVAS], deny=True)
+        self.assertEqual(self.call('catalog')['plugins'], [])
+        self.update(first, service, enable=[ART])
+        self.assertTrue(self.call('handlers')['artifacts'])
+        self.assertFalse(self.call('services')['tasks'])
+        self.assertEqual(list(self.stage.glob('*.atlasplugin*')), [])
+        self.call('rememberArtifact', document='keep-until-confirmed')
+        self.call('disable', id=ART)
+        second = self.release('1.0.1')
+        patch = self.release('1.0.1', 'atlas.tasks')
+        self.index(second, patch)
+        self.update(second, patch, enable=['atlas.tasks'])
+        self.assertFalse(self.call('handlers')['artifacts'])
+        self.assertTrue(self.call('services')['tasks'])
+        self.call('removeAll', confirm='wrong', erase=True, deny=True)
+        self.call('removeAll', confirm='all', deny=True)
+        self.assertTrue(self.call('services')['tasks'])
+        self.call('removeAll', confirm='all', erase=False)
+        self.assertFalse(any(self.call('services').values()))
+        self.assertEqual(self.call('catalog')['feed']['rollback'], [])
+        self.assertEqual(self.call('catalog')['plugins'], [])
+        self.assertEqual(self.call('catalog')['retained'], [ART])
+        self.assertEqual(len(self.call('catalog')['feed']['releases']), 2)
+        self.call('rollback', id=ART, deny=True)
+        self.call('enable', ids=[ART], approved={ART: second['sha256']}, deny=True)
+        self.update(second, deny=True)
+        self.update(self.release('1.0.1'))
+        self.installed(second)
+        self.call('removeAll', confirm='all', erase=True)
+        self.assertEqual(self.call('catalog')['retained'], [])
+        self.assertNotIn(b'keep-until-confirmed', (self.root / 'Plugins.sqlite3').read_bytes())
+
+    def test_upgrade_v050_preserves_registry_and_never_reimports_unsigned_packages(self):
+        old = self.root / 'v050'
+        archive = subprocess.check_output(['git', 'archive', 'v0.5.0', 'core', 'macOS/BundledPlugins'], cwd=ROOT)
+        with tarfile.open(fileobj=io.BytesIO(archive)) as files:
+            files.extractall(old, filter='data')
+        resources = old / 'Resources'
+        (old / 'macOS/BundledPlugins').rename(resources)
+        bundles = {p.stem: p.read_bytes() for p in resources.glob('*.atlasplugin')}
+        self.assertEqual(len(bundles), 12)
+        legacy = self.build(old / 'MacOS', bundles, old / 'core')
+        self.binary = legacy
+        initial = self.call('catalog')['plugins']
+        self.assertEqual(len(initial), 12)
+        self.binary = self.minimal
+        self.assertEqual(self.call('catalog')['plugins'], initial)
+        self.binary = legacy
+        self.call('disable', id='atlas.team')
+        self.call('disable', id=CANVAS)
+        self.call('remove', id='atlas.backups')
+        self.call('remove', id=LIBRARY)
+        patch = self.release('0.1.1')
+        self.index(patch)
+        self.update(patch)
+        before = self.call('runtime')
+        self.binary = self.minimal
+        self.assertEqual(self.call('runtime'), before)
+        self.assertEqual(self.call('artifactPanel')['hash'], patch['sha256'])
+        items = self.call('catalog')
+        self.assertEqual(items['errors'], [])
+        self.assertEqual(items['feed']['rollback'], [ART])
+        self.assertEqual({p['manifest']['id'] for p in items['plugins']}, set(bundles) - {LIBRARY, 'atlas.backups'})
+        self.call('rollback', id=ART)
+        self.assertEqual(self.call('artifactPanel')['hash'], hashlib.sha256(bundles[ART]).hexdigest())
+        local = self.root / 'PluginCatalog'
+        local.mkdir()
+        (local / 'local.atlasplugin').write_bytes(bundles[LIBRARY])
+        self.call('plan', ids=[LIBRARY], deny=True)
+        self.call('remove', id=ART)
+        self.assertFalse(list(self.stage.glob('*.atlasplugin*')))
+        self.call('rollback', id=ART, deny=True)
+        self.call('artifactPanel', deny=True)
+        self.assertFalse(self.call('handlers')['artifacts'])
+        self.assertTrue((local / 'local.atlasplugin').exists())
+        changed = bundles['atlas.tasks'] + b' '
+        with sqlite3.connect(self.root / 'Plugins.sqlite3') as db:
+            db.execute("UPDATE packages SET package=? WHERE id='atlas.tasks'", (changed,))
+            db.execute("UPDATE builtins SET hash=? WHERE id='atlas.tasks'", (hashlib.sha256(changed).hexdigest(),))
+        self.assertFalse(self.call('services')['tasks'])
+        self.assertEqual(self.index(revoked=[hashlib.sha256(bundles['atlas.tools']).hexdigest()]), ['atlas.tools'])
+        self.assertFalse(self.call('services')['tools'])
+        self.call('removeAll', confirm='all', erase=True)
+        self.assertEqual(self.call('catalog')['plugins'], [])
+        self.assertFalse(any(self.call('services').values()))
+        self.assertFalse(any(self.call('handlers').values()))
+        self.binary = legacy
+        self.assertFalse(any(p['installed'] for p in self.call('catalog')['plugins']))
+
+    def test_remove_purges_only_owned_downloads_backups_and_confirmed_state(self):
+        self.binary = self.minimal
+        docs = self.root / 'library.sqlite3'
+        docs.write_bytes(b'leave documents untouched')
+        first, second = self.release('1.0.0', js='UNIQUE_OLD_CODE'), self.release('1.0.1', js='UNIQUE_NEW_CODE')
+        self.index(first)
+        self.update(first, enable=[ART])
+        self.call('rememberArtifact', document='keep-or-erase')
+        self.index(second)
+        self.update(second)
+        self.release('1.0.0', js='UNIQUE_OLD_CODE')
+        (self.stage / (first['sha256'] + '.atlasplugin')).unlink()
+        (self.stage / (second['sha256'] + '.atlasplugin')).write_bytes(b'partial')
+        older = self.release('0.9.9')
+        other = self.release('1.0.0', CANVAS)
+        original = self.stage / 'personal.atlasplugin'
+        original.write_bytes(package(ART, '0.9.9'))
+        link = self.stage / ('0' * 64 + '.atlasplugin')
+        link.symlink_to(docs)
+        self.call('remove', id=ART, erase=True, deny=True)
+        self.call('remove', id=ART, erase=True, confirm=CANVAS, deny=True)
+        self.assertEqual(self.call('artifactPanel')['last'], 'keep-or-erase')
+        self.assertEqual(self.call('catalog')['feed']['rollback'], [ART])
+        self.call('remove', id=ART)
+        cat = self.call('catalog')
+        self.assertEqual(cat['retained'], [ART])
+        self.assertEqual(cat['feed']['rollback'], [])
+        self.assertFalse((self.stage / (first['sha256'] + '.atlasplugin.sig')).exists())
+        self.assertFalse((self.stage / (second['sha256'] + '.atlasplugin')).exists())
+        for suffix in ('.atlasplugin', '.atlasplugin.sig'):
+            self.assertFalse((self.stage / (older['sha256'] + suffix)).exists())
+            self.assertTrue((self.stage / (other['sha256'] + suffix)).exists())
+        registry = self.root / 'Plugins.sqlite3'
+        for code in (b'UNIQUE_OLD_CODE', b'UNIQUE_NEW_CODE'):
+            self.assertNotIn(code, registry.read_bytes())
+        self.update(self.release('1.0.1', js='UNIQUE_NEW_CODE'), enable=[ART])
+        self.assertEqual(self.call('artifactPanel')['last'], 'keep-or-erase')
+        self.call('remove', id=ART, erase=True, confirm=ART)
+        self.assertEqual(self.call('catalog')['retained'], [])
+        self.assertNotIn(b'keep-or-erase', registry.read_bytes())
+        self.assertEqual(docs.read_bytes(), b'leave documents untouched')
+        self.assertTrue(link.is_symlink())
+        self.assertTrue(original.exists())
+
+    def test_interrupted_download_cleanup_stays_in_staging(self):
+        self.binary = self.minimal
+        sha = '1' * 64
+        packet = self.stage / (sha + '.atlasplugin')
+        packet.write_bytes(b'')
+        self.call('discardDownloads', hashes=[sha, '../bad'], deny=True)
+        self.assertTrue(packet.exists())
+        self.call('discardDownloads', hashes=[sha])
+        self.assertFalse(packet.exists())
+        self.call('discardDownloads', hashes=[sha])
+        outside = self.root / 'personal'
+        self.stage.rename(outside)
+        self.stage.symlink_to(outside, target_is_directory=True)
+        packet.write_bytes(b'preserve this file')
+        self.call('discardDownloads', hashes=[sha], deny=True)
+        self.call('removeAll', confirm='all', erase=True)
+        self.assertEqual(packet.read_bytes(), b'preserve this file')
+
+    def test_remove_all_does_not_follow_registry_links_to_user_database(self):
+        self.binary = self.minimal
+        docs = self.root / 'library.sqlite3'
+        with sqlite3.connect(docs) as db:
+            db.execute('CREATE TABLE documents(title TEXT)')
+        original = docs.read_bytes()
+        registry = self.root / 'Plugins.sqlite3'
+        for link in (os.link, os.symlink):
+            link(docs, registry)
+            self.call('removeAll', confirm='all', erase=True, deny=True)
+            self.assertEqual(docs.read_bytes(), original)
+            registry.unlink()
 
     def test_service_lifecycle_keeps_independent_choices_and_handler_contract(self):
         resources = self.root / 'Resources'
@@ -144,7 +328,7 @@ class PluginUpdates(unittest.TestCase):
         self.assertEqual(self.call('services'), active)
         self.call('rollback', id='atlas.tasks')
         self.assertEqual(self.call('services'), active)
-        self.update(upgrade)
+        self.update(self.release('0.2.0', 'atlas.tasks'))
         self.assertEqual(self.index(revoked=[upgrade['sha256']]), ['atlas.tasks'])
         self.assertEqual(self.call('services'), active)
         self.index(revoked=[plans[0]['hash']])
@@ -308,7 +492,7 @@ class PluginUpdates(unittest.TestCase):
         self.assertEqual(self.call('libraryPanel')['hash'],patch['sha256'])
         self.call('rollback',id=LIBRARY)
         self.assertEqual(self.call('libraryPanel'),panel)
-        self.update(patch)
+        self.update(self.release('0.1.1', LIBRARY))
         self.assertEqual(self.index(revoked=[patch['sha256']]),[LIBRARY])
         self.assertEqual(self.call('libraryPanel'),panel)
         self.index(revoked=[panel['hash']])
@@ -369,7 +553,7 @@ class PluginUpdates(unittest.TestCase):
         self.assertEqual(self.call('canvasStatus'), dict(active, hash=patch['sha256']))
         self.call('rollback', id=CANVAS)
         self.assertEqual(self.call('canvasPanel'), canvas)
-        self.update(patch)
+        self.update(self.release('0.1.1', CANVAS))
         self.assertEqual(self.index(revoked=[patch['sha256']]), [CANVAS])
         self.assertEqual(self.call('canvasPanel'), canvas)
         self.assertEqual(self.index(revoked=[canvas['hash']]), [CANVAS])

@@ -28,13 +28,13 @@ def require(ok, message):
         raise RuntimeError(message)
 
 
-def build_probe(scratch, assets):
+def build_probe(scratch, assets, launch=None):
     # Reuse the production window and its script handlers, without launching a second host.
     source = (ROOT / "macOS/main.swift").read_text().rstrip()
     entry = "AtlasApp.launch()"
     require(source.endswith(entry), "Atlas entry point changed. Review the smoke harness.")
     main = scratch / "main.swift"
-    main.write_text(source[:-len(entry)] + """
+    main.write_text(source[:-len(entry)] + (launch or """
 let probeApp = NSApplication.shared
 probeApp.setActivationPolicy(.accessory)
 probeApp.finishLaunching()
@@ -99,13 +99,13 @@ if CommandLine.arguments[1] == "--restart" {
     }
     MainActor.assumeIsolated {probeOwner.verifyCanvasWindows(URL(string:CommandLine.arguments[1])!)}
 }
-""")
+"""))
     bundle = scratch / f"AtlasSmoke-{uuid.uuid4().hex}.app"
     binary = bundle / "Contents/MacOS/AtlasSmoke"
     binary.parent.mkdir(parents=True)
     for folder in ('Resources','Frameworks'):
         shutil.copytree(assets.parents[1]/folder, bundle/'Contents'/folder, symlinks=True)
-    for service in ('atlas-core','atlas-host'):
+    for service in (('atlas-core',) if launch else ('atlas-core','atlas-host')):
         shutil.copy2(assets.parents[1]/'MacOS'/service, binary.parent/service)
     installed = plistlib.loads((assets.parents[1] / "Info.plist").read_bytes())
     frameworks = assets.parents[1] / "Frameworks"
@@ -119,10 +119,10 @@ if CommandLine.arguments[1] == "--restart" {
                     "-target", platform.machine() + "-apple-macos14.0",
                     "-module-cache-path", os.environ.get("CLANG_MODULE_CACHE_PATH", scratch / "modules"),
                     "-F", frameworks, "-framework", "Sparkle", "-Xlinker", "-rpath", "-Xlinker", frameworks,
-                    main, ROOT / "macOS/Updates.swift", ROOT / "macOS/Recovery.swift",
+                    main, ROOT / "macOS/Updates.swift", ROOT / "macOS/Recovery.swift", ROOT / "macOS/Components.swift",
                     ROOT / "macOS/Plugins.swift", ROOT / "macOS/PluginManager.swift",
                     ROOT / "macOS/Artifacts.swift", ROOT / "macOS/PluginUpdates.swift",
-                    Path(__file__).with_suffix(".swift"), "-o", binary],
+                    *([] if launch else [Path(__file__).with_suffix(".swift")]), "-o", binary],
                    check=True, timeout=150)
     subprocess.run(["codesign", "--sign", "-", "--timestamp=none", bundle], check=True, timeout=30)
     return binary

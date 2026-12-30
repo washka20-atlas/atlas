@@ -230,6 +230,11 @@ body.library {
 #library .cover-choice{display:block;width:100%;padding:11px;text-align:left;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 #library #hub-hits :is(button,a){gap:6px 16px}
 #library .libempty{color:var(--muted);padding:22px 0;font-size:14px;max-width:54ch}
+#library .libclear{display:block;color:var(--accent);padding:8px 0;font-weight:550}
+#library .libclear:hover{text-decoration:underline}
+body.library #toast{overflow-wrap:anywhere;bottom:22px;width:max-content}
+body.library #toast .undo-screen{margin-left:5px;text-underline-offset:3px}
+body.library #toast .undo-screen:is(:focus-visible,:hover){outline:1px solid currentColor;background:none}
 #library .hub-modal::backdrop{background:var(--backdrop)}
 #library .hub-modal button:not(.cover-choice){padding:8px 15px}
 @media(min-width:1040px) and (max-width:1200px){

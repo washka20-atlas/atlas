@@ -14,6 +14,7 @@ final class RecoveryWindow: NSWindowController {
 
     private let state: URL
     private let core: URL
+    var prepareRecovery: (@MainActor () async throws -> Void)?
     private let launch: () -> Void
     private let label: (String, String) -> String
     private let testing: Bool
@@ -59,13 +60,11 @@ final class RecoveryWindow: NSWindowController {
             field.font = .systemFont(ofSize: 18, weight: .semibold)
             stack.addArrangedSubview(field)
         }
-        heading(label("Встроенные плагины", "Built-in plugins"))
+        heading(label("При запуске Атласа", "When Atlas starts"))
         let enabled = NSButton(checkboxWithTitle: label("Открывать библиотеку при запуске", "Open the library on launch"),
                                target: self, action: #selector(startup(_:)))
         let open = NSButton(title: label("Открыть библиотеку", "Open Library"), target: self, action: #selector(openLibrary))
-        open.isEnabled = ["atlas-host","atlas-core"].allSatisfy {
-            FileManager.default.isExecutableFile(atPath: binaries.appendingPathComponent($0).path)
-        }
+        open.isEnabled = FileManager.default.isExecutableFile(atPath: core.path)
         enabled.state = open.isEnabled && (testing || !UserDefaults.standard.bool(forKey: Self.manualStart)) ? .on : .off
         enabled.isEnabled = open.isEnabled
         let manager = NSButton(title: label("Плагины…","Plugins…"), target:self, action:#selector(showPlugins))
@@ -135,8 +134,8 @@ final class RecoveryWindow: NSWindowController {
             guard answer == .OK, let folder = panel.url else { return }
             let output = folder.appendingPathComponent("Atlas-0.4.x", isDirectory: true)
             let task = Process()
-            task.executableURL = core.deletingLastPathComponent().appendingPathComponent("atlas-host")
-            task.arguments = ["recover-profile", state.path, output.path]
+            task.executableURL = core
+            task.arguments = [state.appendingPathComponent("library.sqlite3").path, "recover-profile", output.path]
             task.terminationHandler = { process in
                 DispatchQueue.main.async {
                     button.isEnabled = true
@@ -149,12 +148,16 @@ final class RecoveryWindow: NSWindowController {
                     }
                 }
             }
-            do {
-                try task.run()
-                button.isEnabled = false
-                status.stringValue = label("Проверяем и извлекаем копию…", "Checking and extracting copy…")
-            } catch {
-                status.stringValue = error.localizedDescription
+            Task { @MainActor in
+                do {
+                    button.isEnabled = false
+                    status.stringValue = label("Проверяем и извлекаем копию…", "Checking and extracting copy…")
+                    try await self.prepareRecovery?()
+                    try task.run()
+                } catch {
+                    button.isEnabled = true
+                    status.stringValue = error is CancellationError ? self.label("Восстановление отменено.","Recovery cancelled.") : error.localizedDescription
+                }
             }
         }
     }

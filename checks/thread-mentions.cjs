@@ -72,7 +72,14 @@ async function shortcuts(page,area,input){
   const remote=menu.getByRole('option',{name:/Дизайнер.*peer/});
   await remote.waitFor();
   await remote.click();
-  await button(area,'Спросить ИИ').click();
+  const original=await input.inputValue();
+  const confirmation=page.getByRole('dialog',{name:'Что получит помощник'});
+  await button(area,'Ответить').click();
+  await confirmation.getByText(/Дизайнер.*peer.*На Mac коллеги/).waitFor();
+  await button(confirmation,'Отмена').click();
+  await confirmation.waitFor({state:'hidden'});
+  assert.equal(await input.inputValue(),original);
+  await button(area,'Ещё').click();
   const ask=question(page);
   await ask.getByRole('checkbox',{name:/Дизайнер.*peer/,checked:true}).waitFor();
   await button(ask,'Закрыть').click();
@@ -83,6 +90,67 @@ async function shortcuts(page,area,input){
   assert.deepEqual(await ask.locator('input:checked').evaluateAll(nodes=>nodes.map(n=>n.parentElement.textContent)),[]);
   assert.ok(await button(ask,'Проверить запрос').isDisabled());
   await button(ask,'Закрыть').click();
+}
+
+async function direct(page,area,input,user,board,calls){
+  const events=[];
+  page.on('request',req=>{
+    if(new URL(req.url()).pathname!=='/api/team')return;
+    const body=req.postDataJSON();
+    if(['message','ask','preview'].includes(body.action))events.push(body);
+  });
+  const reply=button(area,'Ответить'),variant=button(area,'Сделать вариант');
+  await input.fill('@Без прав Что думаешь?');
+  await area.getByText('Нет доступа к помощнику.',{exact:true}).waitFor();
+  assert.ok(await reply.isDisabled()&&await variant.isDisabled());
+  await input.fill('@Редактор ');
+  await variant.waitFor();
+  assert.ok(await reply.isDisabled()&&await variant.isDisabled());
+  await input.fill('@Редактор Сделай вариант или предложи ответ');
+  await input.press('Enter');
+  assert.ok(await reply.evaluate(b=>document.activeElement===b));
+  assert.deepEqual(events,[]);
+  if(process.env.ATLAS_SHOTS)await page.screenshot({path:path.join(process.env.ATLAS_SHOTS,engine+'-direct-chat.png')});
+  await reply.evaluate(b=>{b.click();b.click();});
+  const state=await until(user,board,s=>s.jobs.length===3&&s.jobs.every(j=>j.state==='completed'));
+  assert.deepEqual(events.map(e=>e.action),['preview','ask']);
+  assert.ok(events[1].version);
+  assert.equal(events[1].confirmed,false);
+  assert.equal(events[1].task,'reply');
+  assert.equal(state.feed.filter(e=>e.kind==='message'&&!e.thread).length,1);
+  assert.ok(state.feed.filter(e=>e.kind==='ask').every(e=>e.thread===state.feed.find(e=>e.kind==='message').id));
+  assert.equal(calls.length,3);
+  assert.equal(await input.inputValue(),'');
+  const model=state.models.find(m=>m.model==='edit').id;
+  await user.team('permission',{board,model,policy:{reply:'ask',variant:'ask'}});
+  const text='@Редактор Сколько шагов осталось?';
+  await input.fill(text);
+  await reply.click();
+  const confirmation=page.getByRole('dialog',{name:'Что получит помощник'});
+  await confirmation.getByText('Дата поездки',{exact:true}).waitFor();
+  await confirmation.getByText('Полный контекст',{exact:true}).click();
+  await confirmation.locator('pre').filter({hasText:'"screens"'}).waitFor();
+  assert.equal(calls.length,3);
+  assert.equal((await user.team('state',{board})).jobs.length,3);
+  if(process.env.ATLAS_SHOTS)await page.screenshot({path:path.join(process.env.ATLAS_SHOTS,engine+'-confirm-once.png')});
+  await page.keyboard.press('Escape');
+  await confirmation.waitFor({state:'hidden'});
+  assert.equal(await input.inputValue(),text);
+  await reply.click();
+  await confirmation.waitFor();
+  await user.team('message',{board,thread:events[1].thread,text:'Появилось новое условие.'});
+  await button(confirmation,'Отправить один раз').click();
+  await area.getByRole('alert').filter({hasText:'Контекст изменился'}).waitFor();
+  assert.equal(await input.inputValue(),text);
+  assert.equal(calls.length,3);
+  await reply.click();
+  await button(confirmation,'Отправить один раз').click();
+  await until(user,board,s=>s.jobs.length===4&&s.jobs.every(j=>j.state==='completed'));
+  assert.equal(calls.length,4);
+  assert.equal(await input.inputValue(),'');
+  assert.deepEqual(events.map(e=>e.action),['preview','ask','preview','preview','ask','preview','ask']);
+  assert.equal(events.at(-1).confirmed,true);
+  assert.notEqual(events.at(-1).version,events.at(-3).version);
 }
 
 async function review(page,area,input,a,b,board,calls){
@@ -155,8 +223,22 @@ async function review(page,area,input,a,b,board,calls){
     const area=page.locator('.at-composer'),input=area.getByRole('textbox');
     await shortcuts(page,area,input);
     await review(page,area,input,a,b,board,calls);
+    await direct(page,area,input,a,board,calls);
     await page.evaluate(()=>window.atlasLanguage.set('en'));
     await page.setViewportSize({width:560,height:670});
+    const draft='@Редактор What else should we discuss?';
+    await input.fill(draft);
+    await button(area,'Reply').waitFor();
+    await button(area,'More').waitFor();
+    await area.getByText('Text, screen, discussion and project decisions',{exact:true}).waitFor();
+    await button(area,'Create variant').click();
+    const confirmation=page.getByRole('dialog',{name:'What the assistant will receive'});
+    await confirmation.getByText(/The variant will appear alongside the original/).waitFor();
+    await button(confirmation,'Send once').waitFor();
+    await button(confirmation,'Cancel').click();
+    await confirmation.waitFor({state:'hidden'});
+    assert.equal(await input.inputValue(),draft);
+    assert.equal(calls.length,4);
     await input.fill('Choose @');
     const menu=page.getByRole('listbox',{name:'Mention someone'});
     await menu.waitFor();

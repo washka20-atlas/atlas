@@ -58,9 +58,23 @@ window.createAtlasTasks=function(container,ui){
       const identity=raw('','small','aq-scope');
       title.append(stack(el('h1','','Задачи проекта'),identity));
     }
-    const controls=line(history,launch);
+    const controls=line();
     controls.classList.add('aq-options');
-    if(!global)controls.prepend(action('Все проекты',()=>nav.section('work')));
+    launch.dataset.batch='';
+    if(global)controls.append(history,launch);
+    else {
+      const ask=button('Задать вопрос',()=>ui.ask({text:'',anchor:null}),'aq-primary');
+      ask.dataset.single='';
+      const more=el('details','aq-more'),summary=el('summary','','Ещё'),list=el('div','aq-extra');
+      launch.className='aq-action';
+      list.append(history,launch);more.append(summary,list);
+      more.addEventListener('keydown',e=>{
+        if(e.key==='Escape'&&more.open){e.preventDefault();e.stopPropagation();more.open=false;summary.focus();}
+      });
+      more.addEventListener('click',e=>{if(e.target.closest('button'))more.open=false;});
+      document.addEventListener('pointerdown',e=>{if(more.open&&!more.contains(e.target))more.open=false;});
+      controls.append(action('Все проекты',()=>nav.section('work')),ask,more);
+    }
     title.append(controls);
     filters.setAttribute('role','group');filters.setAttribute('aria-label','Фильтр заданий');
     for(const [number,[label]] of groups.entries()){
@@ -179,12 +193,13 @@ window.createAtlasTasks=function(container,ui){
     const node=line(mark,info);node.classList.add('aq-status');
     return node;
   }
-  function row(item){
+  function row(item,existing){
     const j=item.jobs[0],issue=stack(raw(j.title,'strong'),raw([projectLabel(item.board),j.screen_title].filter(Boolean).join(' · '),'small'));
     const question=line(projectMark(item.board),issue);
     question.classList.add('aq-name');
-    const cell=button('',()=>{
-      selection=item.key;selectionLost=false;renderKey='';render();nav.checkpoint();
+    const key=item.key;
+    const cell=existing||button('',()=>{
+      selection=key;selectionLost=false;renderKey='';render();nav.checkpoint();
       if(innerWidth<680)details.scrollIntoView({block:'start'});
     },'aq-columns aq-request');
     cell.dataset.request=item.key;
@@ -199,7 +214,12 @@ window.createAtlasTasks=function(container,ui){
     label.append(toolIcon('chevron-right'));
     const runners=stack(...item.targets.map(status));
     runners.classList.add('aq-runners');
-    cell.append(question,runners,outcome,label);
+    // Keep the button under the pointer when the voting status arrives during a click.
+    for (const [i,part] of [question,runners,outcome,label].entries()){
+      const previous=cell.children[i];
+      if(!previous)cell.append(part);
+      else if(!previous.isEqualNode(part))previous.replaceWith(part);
+    }
     return cell;
   }
 
@@ -207,7 +227,8 @@ window.createAtlasTasks=function(container,ui){
     if(suspended||!nav.services.tasks||window.atlasPagePaused||!visible||(global?!box:!state))return;
     const previous=container.scrollTop;
     const canStart=nav.services.ask&&(!global||targets().size>0);
-    title.querySelector('.aq-primary').hidden=!canStart;
+    title.querySelector('[data-batch]').hidden=!canStart;
+    if(!global)title.querySelector('[data-single]').hidden=!canStart||!editable(state.room);
     if(!global){
       const caption=title.querySelector('.aq-scope');
       caption.textContent=nav.label({board:current(),title:visibleBoardName(),...state.room});
@@ -237,7 +258,14 @@ window.createAtlasTasks=function(container,ui){
       }
       const focus=document.activeElement?.closest('.aq-request')?.dataset.request;
       table.hidden=!filtered.length;
-      body.replaceChildren(...filtered.map(row));
+      const existing=new Map([...body.children].map(node=>[node.dataset.request,node]));
+      let before=body.firstElementChild;
+      for(const item of filtered){
+        const node=row(item,existing.get(item.key));
+        if(node!==before)body.insertBefore(node,before);
+        before=node.nextElementSibling;
+      }
+      while(before){const next=before.nextElementSibling;before.remove();before=next;}
       if(focus){
         const next=[...body.children].find(btn=>btn.dataset.request===focus)||body.querySelector('[aria-pressed=true]')||filterButtons[index];
         next.focus({preventScroll:true});
@@ -269,7 +297,6 @@ window.createAtlasTasks=function(container,ui){
         quiet(canStart?'Задайте вопрос о выбранном экране или запустите разбор нескольких проектов.':
           'Создайте проект и задайте вопрос в диалоге. Здесь появятся задачи и ответы помощников.'));
       if(global&&!canStart)start.append(button('Создать проект',ui.create,'aq-primary'));
-      else if(!global&&editable(state?.room))start.append(button('Спросить ИИ',()=>ui.ask({text:'',anchor:null}),'aq-primary'));
       details.replaceChildren(start);
     }else if(body.childElementCount)details.replaceChildren(quiet('Выберите вопрос, чтобы увидеть ответы и экраны.'));
     else details.replaceChildren(quiet('В этой группе нет заданий.'),action('Показать все',()=>filterButtons[0].click()));

@@ -25,7 +25,7 @@ jobs:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
       - run: go -C server test -mod=readonly -race -count=1 -cover ./...
-      - run: make linux-release VERSION=0.5.0
+      - run: make linux-release VERSION=0.5.1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Atlas-Linux
@@ -186,14 +186,25 @@ jobs:
       - run: cargo test --locked --manifest-path core/Cargo.toml
       - run: '"$RUNNER_TEMP/atlas-python/venv/bin/python" -B -m unittest checks.test_plugin_updates'
       - name: Build & validate macOS bundle
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/atlas-rust
         run: |
           ATLAS_PYTHON="$RUNNER_TEMP/atlas-python/venv/bin/python" macOS/build.sh "$RUNNER_TEMP/atlas-package"
-          "$RUNNER_TEMP/atlas-python/venv/bin/python" -B checks/macos-smoke.py "$RUNNER_TEMP/atlas-package/Атлас.app" --upgrade
+          "$RUNNER_TEMP/atlas-python/venv/bin/python" -B checks/minimal-install.py "$RUNNER_TEMP/atlas-package/Атлас.app"
           macOS/dmg.sh "$RUNNER_TEMP/atlas-package"
           hdiutil verify "$RUNNER_TEMP/atlas-package/Atlas.dmg"
+      - name: Check legacy profile upgrades with the complete fixture
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/atlas-rust
+        run: |
+          export ATLAS_PYTHON="$RUNNER_TEMP/atlas-python/venv/bin/python"
+          ATLAS_TESTING=1 ATLAS_BUNDLED_FIXTURE=1 macOS/build.sh "$RUNNER_TEMP/atlas-fixture"
+          "$ATLAS_PYTHON" -B checks/macos-smoke.py "$RUNNER_TEMP/atlas-fixture/Атлас.app" --upgrade
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Atlas-${{ matrix.os }}
-          path: ${{ runner.temp }}/atlas-package/Atlas.dmg
+          path: |
+            ${{ runner.temp }}/atlas-package/Atlas.dmg
+            ${{ runner.temp }}/atlas-package/Atlas-*.tar.gz
           if-no-files-found: error
           retention-days: 14

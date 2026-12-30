@@ -150,3 +150,94 @@ window.bindAtlasMentions=function(input,state,raw,connect){
   input.addEventListener('blur',close,{signal:events.signal});
   return {open:()=>show(true),read,close,destroy(){close();events.abort();input.removeAttribute('aria-autocomplete');}};
 };
+
+/** Действия для одного явно указанного помощника и одного прикреплённого экрана. */
+window.createAtlasMentionActions=function(ui,input,picker,{source,more,sent,settled}){
+  const {button,raw,dialog}=ui,t=window.atlasLanguage.t;
+  const node=el('div','at-helper'),line=el('div','at-helper-actions'),info=el('div','at-helper-info');
+  const reply=button('Ответить',()=>choose('reply'),'at-helper-choice');
+  const variant=button('Сделать вариант',()=>choose('variant'),'at-helper-choice');
+  const other=button('Ещё',more),mention=button('@',picker.open);
+  mention.setAttribute('aria-label','Выберите помощника');
+  const error=el('small','at-problem');error.setAttribute('role','alert');error.hidden=true;
+  const recipient=raw('','strong'),where=raw(''),context=el('span');
+  info.append(recipient,where,context);
+  line.append(mention,reply,variant,other);node.append(info,line,error);node.hidden=true;
+  let busy=false,revision=0;
+  function selection(){
+    if(!window.atlasScope.services.ask||!input.value.includes('@'))return;
+    const {targets,ambiguous,text}=picker.read(),scope=source();
+    if(ambiguous||targets.length!==1||!scope?.anchor?.id||(scope.anchor.ids?.length||1)!==1)return;
+    const {models=[],room}=ui.state()||{},model=models.find(m=>m.id===targets[0]);
+    if(model)return {model,room:room?.peer,board:ui.current(),scope,text,original:input.value,language:document.documentElement.lang};
+  }
+  function refresh(){
+    const picked=selection();
+    node.hidden=!picked;
+    if(!picked){error.hidden=true;return false;}
+    const {model,text}=picked,allowed=model.actions.includes('reply');
+    const name=model.name===model.model?model.name:model.name+' · '+model.model;
+    const route=t(model.remote?'На Mac коллеги':model.external?'Внешний сервис':'Этот Mac');
+    recipient.textContent=name;recipient.title=name;
+    where.textContent=route+(ui.state().room?' · '+window.atlasScope.kind({board:picked.board,...ui.state().room}):'');
+    context.textContent=allowed?t('Текст, экран, обсуждение и решения проекта'):t('Нет доступа к помощнику.');
+    variant.title=t(model.actions.includes('variant')?'Вариант появится рядом. Исходный экран сохранится.':'Нет доступа к созданию варианта.');
+    mention.disabled=other.disabled=busy;
+    reply.disabled=busy||!text||!allowed;
+    variant.disabled=reply.disabled||!model.actions.includes('variant');
+    return true;
+  }
+  function confirmOnce({model,text},task,context,connection){
+    const modal=dialog('Что получит помощник','at-once','assistants tasks discussions');
+    const summary=el('div','at-brief'),details=el('details','at-source'),full=raw('','pre');
+    details.append(el('summary','','Полный контекст'),full);
+    details.ontoggle=()=>{full.textContent=details.open?JSON.stringify(context,null,2):'';};
+    summary.append(raw(context.screens.map(s=>s.title).join(' · '),'strong'),
+      el('small','','Сообщений: '+context.messages.length),el('small','','Решений: '+context.decisions.length),
+      el('small','','Комментариев: '+(context.comments?.length||0)),details);
+    modal.append(raw(recipient.textContent+' · '+where.textContent,'strong'));
+    if(connection?.url)modal.append(raw(new URL(connection.url).origin,'code'));
+    modal.append(raw(text,'p'),
+      el('p','',task==='variant'?'Вариант появится рядом. Исходный экран сохранится.':'Получить ответ'),summary);
+    if(ui.state().room)modal.append(el('small','','Вопрос и его материалы увидит коллега в общем проекте.'));
+    modal.append(el('small','',model.remote||model.external?'Возможны расходы за один вызов.':'Один вызов выбранного помощника.'));
+    const actions=el('div','at-row');
+    actions.append(button('Отмена',()=>modal.close()),button('Отправить один раз',()=>modal.close('send'),'at-primary'));
+    modal.append(actions);modal.showModal();
+    return new Promise(resolve=>modal.addEventListener('close',()=>resolve(modal.returnValue==='send'),{once:true}));
+  }
+  async function choose(task){
+    const picked=selection();
+    if(busy||!picked?.text||!picked.model.actions.includes(task))return;
+    const {board,scope,model,text,language,original}=picked;
+    const props={...scope,board,text,language,mode:'single',models:[model.id],task,neighbors:false};
+    if(task==='variant')props.placement='beside';
+    const snapshot=JSON.stringify(picked),generation=revision;
+    const current=()=>generation===revision&&input.getClientRects().length&&!window.atlasPagePaused&&JSON.stringify(selection())===snapshot;
+    busy=true;error.hidden=true;refresh();
+    try{
+      const preview=await ui.call('preview',props);
+      const settings=model.remote?null:await ui.call('settings',{board});
+      if(!current())return;
+      const target=preview.targets[0],policy=settings?.permissions[model.id];
+      if(!preview.version||preview.targets.length!==1||preview.context.screens.length!==1||
+          preview.context.screens[0].id!==scope.anchor.id||['id','name','model','remote','external'].some(k=>target[k]!==model[k]))
+        throw Error('Контекст изменился. Откройте его заново.');
+      if(!model.remote&&(!policy||policy.reply==='deny'||policy[task]==='deny'||model.external&&policy.external==='deny'))
+        throw Error('Нет доступа к помощнику.');
+      const consent=model.remote||model.external||policy.reply!=='allow'||policy[task]!=='allow';
+      if(consent&&!await confirmOnce(picked,task,preview.context,settings?.models.find(m=>m.id===model.id))){
+        input.focus({preventScroll:true});return;
+      }
+      if(!current())return;
+      // Без разового согласия сервер сам проверяет постоянные права на эту версию.
+      const result=await ui.call('ask',{...props,confirmed:consent,version:preview.version});
+      await sent(result,original,props);
+    }catch(err){
+      if(!current())return report(err);
+      error.textContent=err.message;error.hidden=false;
+    }finally{busy=false;settled();}
+  }
+  input.addEventListener('input',()=>{revision++;error.hidden=true;});
+  return {node,refresh,busy:()=>busy,focus(){if(reply.disabled)input.focus();else reply.focus();}};
+};

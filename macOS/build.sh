@@ -10,7 +10,7 @@ case "$out/" in
     /Applications/*|"$HOME/Applications/"*) echo 'Используйте отдельную папку сборки.' >&2; exit 1 ;;
 esac
 app="$out/Атлас.app"
-if [[ -L "$app" || ( -e "$app" && ! -f "$app/Contents/MacOS/atlas-host" ) ]]; then
+if [[ -L "$app" || ( -e "$app" && ! -f "$app/Contents/MacOS/atlas-core" ) ]]; then
     echo 'Укажите пустую папку. По этому пути уже находится другая сборка.' >&2
     exit 1
 fi
@@ -27,12 +27,29 @@ export PYINSTALLER_CONFIG_DIR="$stage/cache"
 export PYTHONDONTWRITEBYTECODE=1
 export GOCACHE="${GOCACHE:-$stage/go-cache}"
 export CLANG_MODULE_CACHE_PATH="$stage/module-cache"
+export ATLAS_COMPONENT_BUILD=1
+if [[ "${ATLAS_PLUGIN_DEV:-0}" == 1 || ( "${ATLAS_TESTING:-0}" == 1 && "${ATLAS_BUNDLED_FIXTURE:-0}" == 1 ) ]]; then
+    export ATLAS_COMPONENT_BUILD=0
+fi
 cd "$root"
 "$python" -m PyInstaller --clean --log-level WARN --noconfirm \
     --distpath "$stage" --workpath "$stage/work" "$src/Atlas.spec"
 bundle="$stage/Атлас.app"
 bin="$bundle/Contents/MacOS"
-assets="$bundle/Contents/Resources/ROOT"
+resources="$bundle/Contents/Resources"
+if [[ "$ATLAS_COMPONENT_BUILD" == 1 ]]; then
+    mkdir -p "$bin" "$resources" "$bundle/Contents/Frameworks" "$stage/desktop" "$stage/team"
+    mv "$stage/atlas-host" "$stage/desktop/MacOS"
+    assets="$stage/desktop/Resources/ROOT"
+    net="$stage/team"
+    host="$stage/desktop/MacOS/atlas-host"
+    cp "$src/Atlas.icns" "$resources/"
+    cp "$root"/ui/atlas-{light,dark}.png "$resources/"
+else
+    assets="$resources/ROOT"
+    host="$bin/atlas-host"
+    net="$bin"
+fi
 mkdir -p "$assets/ui"
 cp "$root"/{index.html,library.html,library.js,library.css} "$assets/"
 for resource in "$root"/ui/*.{js,css,png,ttf,LICENSE}; do
@@ -45,7 +62,6 @@ cp "$src/Info.plist" "$bundle/Contents/Info.plist"
 plutil -replace SUFeedURL -string "https://github.com/washka20/atlas/releases/latest/download/atlas-$(uname -m).xml" "$bundle/Contents/Info.plist"
 "$src/sparkle.sh" "$stage/sparkle"
 ditto --noextattr --norsrc "$stage/sparkle/Sparkle.framework" "$bundle/Contents/Frameworks/Sparkle.framework"
-resources="$bundle/Contents/Resources"
 cp "$src/ReleaseNotes.json" "$resources/"
 cp "$stage/sparkle/LICENSE" "$resources/Sparkle.LICENSE"
 mkdir -p "$resources"/{en,ru}.lproj
@@ -59,10 +75,10 @@ cat > "$resources/ru.lproj/InfoPlist.strings" <<'RU'
 "CFBundleDisplayName" = "Атлас";
 "NSLocalNetworkUsageDescription" = "Прямой обмен с другим Mac в выбранном общем проекте.";
 RU
-CGO_ENABLED=0 go build -C server -mod=readonly -trimpath -buildvcs=false -o "$bin/atlas-sync" ./cmd/atlas-sync
+CGO_ENABLED=0 go build -C server -mod=readonly -trimpath -buildvcs=false -o "$net/atlas-sync" ./cmd/atlas-sync
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$stage/rust-target}"
 cargo build --locked --release --manifest-path internet/Cargo.toml
-install -m 755 "$CARGO_TARGET_DIR/release/atlas-internet" "$bin/atlas-internet"
+install -m 755 "$CARGO_TARGET_DIR/release/atlas-internet" "$net/atlas-internet"
 core_options=(--locked --release --manifest-path core/Cargo.toml)
 plugins_dir="${ATLAS_PLUGINS_DIR-$src/BundledPlugins}"
 if [[ -z "${ATLAS_PLUGINS_DIR+x}" && "${ATLAS_PLUGIN_DEV:-0}" == 1 ]]; then
@@ -75,6 +91,7 @@ for name in artifacts canvas library discussions tasks assistants backups notifi
     package_var="ATLAS_${key}_PACKAGE"
     hash_var="ATLAS_${key}_HASH"
     unset "$hash_var"
+    [[ "$ATLAS_COMPONENT_BUILD" == 0 ]] || continue
     file="atlas.$name.atlasplugin"
     package="${!package_var-${plugins_dir:+$plugins_dir/$file}}"
     [[ -n "$package" ]] || continue
@@ -86,6 +103,23 @@ for name in artifacts canvas library discussions tasks assistants backups notifi
     hash=$(shasum -a 256 "$resources/$file" | cut -d' ' -f1)
     export "$hash_var=$hash"
 done
+unset ATLAS_COMPONENTS_DIGEST
+for executable in "$host" "$net/atlas-sync" "$net/atlas-internet"; do
+    xcrun lipo "$executable" -verify_arch "$(uname -m)"
+    codesign --force --sign - --timestamp=none "$executable"
+done
+if [[ "$ATLAS_COMPONENT_BUILD" == 1 ]]; then
+    while IFS='=' read -r name value; do
+        [[ "$name" == ATLAS_PLUGIN_PUBLIC_KEY || "$name" == ATLAS_CATALOG_PUBLIC_KEY ]]
+        [[ "$value" =~ ^[0-9a-f]{64}$ ]]
+        export "$name=$value"
+    done < "$src/publisher-keys.txt"
+    mkdir "$stage/downloads"
+    "$python" -B "$src/components.py" "$stage/desktop" "$stage/team" "$stage/downloads" "$(uname -m)"
+    cp "$stage/downloads/Components.json" "$resources/"
+    ATLAS_COMPONENTS_DIGEST=$(shasum -a 256 "$resources/Components.json" | cut -d' ' -f1)
+    export ATLAS_COMPONENTS_DIGEST
+fi
 if [[ "${ATLAS_PLUGIN_DEV:-0}" == 1 ]]; then
     core_options+=(--features plugin-dev)
     touch "$resources/AtlasPluginDevelopment"
@@ -95,11 +129,13 @@ install -m 755 "$CARGO_TARGET_DIR/release/atlas-core" "$bin/atlas-core"
 xcrun --sdk macosx swiftc -swift-version 5 -O -module-cache-path "$stage/module-cache" \
     -target "$(uname -m)-apple-macos14.0" -framework AppKit -framework WebKit -framework UserNotifications \
     -F "$bundle/Contents/Frameworks" -framework Sparkle -Xlinker -rpath -Xlinker '@executable_path/../Frameworks' \
-    "$src/main.swift" "$src/Updates.swift" "$src/Recovery.swift" "$src/Plugins.swift" "$src/PluginManager.swift" \
+    "$src/main.swift" "$src/Updates.swift" "$src/Recovery.swift" "$src/Components.swift" "$src/Plugins.swift" "$src/PluginManager.swift" \
     "$src/Artifacts.swift" "$src/PluginUpdates.swift" -o "$bin/Atlas"
 
 plutil -lint "$bundle/Contents/Info.plist" "$resources"/{en,ru}.lproj/InfoPlist.strings
-find "$bundle/Contents" -type f \( -name '*.dylib' -o -name '*.so' -o -name Python \
+roots=("$bundle/Contents")
+if [[ "$ATLAS_COMPONENT_BUILD" == 1 ]]; then roots+=("$stage/desktop" "$stage/team"); fi
+find "${roots[@]}" -type f \( -name '*.dylib' -o -name '*.so' -o -name Python \
     -o -name Atlas -o -name atlas-core -o -name atlas-host -o -name atlas-sync -o -name atlas-internet \) -print0 |
     xargs -0 xcrun otool -arch "$(uname -m)" -l |
     awk '
@@ -113,12 +149,13 @@ find "$bundle/Contents" -type f \( -name '*.dylib' -o -name '*.so' -o -name Pyth
         }
         END {if (bad || n<4) exit 1; print "Совместимых заголовков Mach-O:", n}
     '
-for executable in "$bin/atlas-core" "$bin/atlas-host" "$bin/atlas-sync" "$bin/atlas-internet"; do
-    xcrun lipo "$executable" -verify_arch "$(uname -m)"
-    codesign --force --sign - --timestamp=none "$executable"
-done
+xcrun lipo "$bin/atlas-core" -verify_arch "$(uname -m)"
+codesign --force --sign - --timestamp=none "$bin/atlas-core"
 codesign --force --sign - --timestamp=none "$bundle"
 codesign --verify --deep --strict "$bundle"
 if [[ -d "$app" ]]; then mv "$app" "$stage/previous.app"; fi
+if [[ "$ATLAS_COMPONENT_BUILD" == 1 ]]; then
+    mv "$stage/downloads/"*.tar.gz "$out/"
+fi
 mv "$bundle" "$app"
 printf '%s\n' "$app"

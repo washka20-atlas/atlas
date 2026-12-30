@@ -50,12 +50,30 @@ fn validate(input: &[u8]) -> Result<(), Box<dyn Error>> {
     }
 }
 
-fn host() -> Result<PathBuf, Box<dyn Error>> {
-    let host = env::current_exe()?.with_file_name("atlas-host");
+fn host(database: &Path) -> Result<Command, Box<dyn Error>> {
+    let core = env::current_exe()?;
+    let components = crate::components::Store::from_bundle(database)?;
+    let host = match &components {
+        Some(store) => store.verified("desktop")?.join("MacOS/atlas-host"),
+        None => core.with_file_name("atlas-host"),
+    };
     if !host.symlink_metadata()?.is_file() {
         return Err("Недоступна встроенная служба библиотеки".into());
     }
-    Ok(host)
+    let mut launch = Command::new(host);
+    if let Some(store) = components {
+        let team = store.path("team")?;
+        launch
+            .env("ATLAS_TRUSTED_CORE", core)
+            .env("ATLAS_COMPONENT_PROFILE", database)
+            .env("ATLAS_INTERNET_BINARY", team.join("atlas-internet"))
+            .env("ATLAS_RELAY_BINARY", team.join("atlas-sync"));
+    } else {
+        launch
+            .env_remove("ATLAS_TRUSTED_CORE")
+            .env_remove("ATLAS_COMPONENT_PROFILE");
+    }
+    Ok(launch)
 }
 
 pub(super) fn protect(database: &Path) -> Result<(), Box<dyn Error>> {
@@ -82,7 +100,7 @@ pub(super) fn protect(database: &Path) -> Result<(), Box<dyn Error>> {
         {
             return Err("Повреждён снимок библиотеки".into());
         }
-    } else if !Command::new(host()?)
+    } else if !host(database)?
         .arg("preflight")
         .arg(database)
         .stdin(Stdio::null())
@@ -104,7 +122,7 @@ fn write(database: &Path) -> Result<(), Box<dyn Error>> {
     if !database.symlink_metadata()?.is_file() {
         return Err("Не найдена библиотека".into());
     }
-    let mut child = Command::new(host()?)
+    let mut child = host(database)?
         .arg("legacy-write")
         .arg(database)
         .stdin(Stdio::piped())
@@ -127,7 +145,7 @@ pub(super) fn dispatch(path: &OsStr, command: &[String]) -> Result<bool, Box<dyn
     let Some((op, args)) = command.split_first() else {
         return Ok(false);
     };
-    if op != "legacy-write" && op != "legacy-host" {
+    if op != "legacy-write" && op != "legacy-host" && op != "recover-profile" {
         return Ok(false);
     }
     if !database.is_absolute() || database.file_name() != Some(OsStr::new("library.sqlite3")) {
@@ -135,6 +153,14 @@ pub(super) fn dispatch(path: &OsStr, command: &[String]) -> Result<bool, Box<dyn
     }
     match (op.as_str(), args) {
         ("legacy-write", []) => write(database)?,
+        ("recover-profile", [output]) if Path::new(output).is_absolute() => {
+            return Err(host(database)?
+                .arg("recover-profile")
+                .arg(database.parent().ok_or("Нет папки профиля")?)
+                .arg(output)
+                .exec()
+                .into());
+        }
         ("legacy-host", [root_flag, root, state_flag, state, rest @ ..])
             if root_flag == "--root"
                 && state_flag == "--state"
@@ -142,13 +168,13 @@ pub(super) fn dispatch(path: &OsStr, command: &[String]) -> Result<bool, Box<dyn
                 && (rest.is_empty()
                     || matches!(rest, [flag, port] if flag == "--port" && port.parse::<u16>().is_ok())) =>
         {
-            let host = host()?;
-            let assets = host.with_file_name("../Resources/ROOT");
+            let mut host = host(database)?;
+            let assets = Path::new(host.get_program()).with_file_name("../Resources/ROOT");
             if Path::new(root).canonicalize()? != assets.canonicalize()? || database.is_symlink() {
                 return Err("Неверный каталог приложения или библиотеки".into());
             }
             // Preserve the Swift lifetime pipe, stdout handshake and shutdown signals.
-            return Err(Command::new(host).args(args).exec().into());
+            return Err(host.args(args).exec().into());
         }
         _ => return Err("Неверные параметры службы".into()),
     }

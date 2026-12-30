@@ -299,7 +299,9 @@ async function checkAssistantFailure({page,peer,a,board,calls,model,browser,opts
     await opinions.getByText('Keep the original address until the user confirms.',{exact:true}).waitFor();
     await page.keyboard.press('Escape');
     await composer.fill('@Review Double-check this.');
-    await composer.press('Enter');
+    const area=page.locator('.at-composer');
+    await button(area,'Сделать вариант').waitFor();
+    await button(area,'Ещё').click();
     await modal.waitFor();
     assert.equal(await modal.getByLabel('Вопрос или задание').inputValue(),'Double-check this.');
     assert.match(await modal.locator('.at-picks label:has(input:checked)').innerText(),/Review/);

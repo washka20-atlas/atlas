@@ -25,8 +25,57 @@ const {spawn}=require('node:child_process'),{once}=require('node:events'),{pathT
     await peer.getByRole('button',{name:'Восстановить «'+title+'»',exact:true}).waitFor({state:'detached'});
     await p.reload();await p.getByRole('link',{name:'Открыть '+title,exact:true}).waitFor();
    }
+   const example='Три живых инструмента';
+   async function undo(){
+     const toast=p.getByRole('status').filter({hasText:'Отменить'});
+     await toast.getByRole('button',{name:'Отменить',exact:true}).click();
+     await p.getByRole('status').filter({hasText:'Изменение отменено'}).waitFor();
+   }
+   await p.emulateMedia({reducedMotion:'reduce'});
+   await p.locator('#libquery').fill('Ничего подобного 284613');
+   await p.getByRole('button',{name:'Сбросить поиск'}).click();
+   assert.equal(await p.locator('#libquery').inputValue(),'');
+   assert.ok(await p.locator('#libquery').evaluate(node=>node===document.activeElement));
+   await menu(example).click();await p.getByRole('button',{name:'Закрепить',exact:true}).click();
+   await p.locator('#hub-pins').getByRole('link',{name:example}).waitFor();
+   await undo();assert.equal(await p.locator('#hub-pins a').count(),0);
+   await menu(example).click();await p.getByRole('button',{name:'Выбрать обложку…'}).click();
+   await p.getByRole('dialog',{name:'Выбор обложки'}).getByRole('button',{name:'Секундомер'}).click();
+   const card=p.getByRole('link',{name:'Открыть '+example,exact:true});
+   await card.locator('iframe[title="Секундомер"]').waitFor({state:'attached'});
+   assert.equal(await card.locator('iframe').count(),1);
+   await undo();await card.locator('iframe[title="Блокнот"]').waitFor({state:'attached'});
+   await rename(example,'До отмены');await undo();await menu(example).waitFor();
+   for(let cycle=0;cycle<2;cycle++){
+     await trash(example);await undo();await menu(example).waitFor();
+     assert.ok(await menu(example).evaluate(node=>node===document.activeElement));
+   }
+   await trash(example);await p.getByRole('button',{name:'Корзина',exact:true}).click();
+   const restoreExample=p.getByRole('button',{name:'Восстановить «'+example+'»'});
+   await restoreExample.click();
+   await p.getByRole('status').filter({hasText:'снова в библиотеке'}).waitFor();
+   await undo();await restoreExample.waitFor();
+   await restoreExample.click();await restoreExample.waitFor({state:'detached'});
+   await p.getByRole('button',{name:'Все',exact:true}).click();
+   await trash(example);await p.getByRole('status').filter({hasText:'в корзине.'}).waitFor();
+   await peer.goto(home);await peer.getByRole('button',{name:'Корзина',exact:true}).click();
+   await peer.getByRole('button',{name:'Восстановить «'+example+'»'}).click();
+   await peer.getByRole('status').filter({hasText:'снова в библиотеке'}).waitFor();
+   await peer.getByRole('button',{name:'Все',exact:true}).click();
+   await peer.locator('summary[aria-label="Действия: '+example+'"]').click();
+   await peer.getByRole('button',{name:'Удалить в корзину',exact:true}).click();
+   await peer.getByRole('status').filter({hasText:'в корзине.'}).waitFor();
+   await p.getByRole('status').getByRole('button',{name:'Отменить',exact:true}).click();
+   await p.getByRole('status').filter({hasText:'Проект изменился в другом окне.'}).waitFor();
+   await p.getByRole('button',{name:'Корзина',exact:true}).click();
+   await restoreExample.click();await restoreExample.waitFor({state:'detached'});
+   await p.getByRole('button',{name:'Все',exact:true}).click();
+   await menu(example).waitFor();
+   await p.emulateMedia({reducedMotion:'no-preference'});
+   console.log('PASS search reset, undo pin/rename/trash/restore, repeated actions, focus and stale undo protection');
    await rename('Три живых инструмента','Инструменты QA');await trash('Инструменты QA');
    await p.reload();await p.locator('.libcard').first().waitFor();
+   assert.equal(await p.getByRole('button',{name:'Все',exact:true}).getAttribute('aria-pressed'),'true');
    assert.equal(await p.getByRole('link',{name:'Открыть Инструменты QA'}).count(),0);
    await recover('Инструменты QA');
    await p.getByRole('link',{name:'Открыть Инструменты QA'}).click();await p.waitForFunction(()=>document.querySelector('#projectname')?.textContent==='Инструменты QA');
@@ -62,6 +111,34 @@ const {spawn}=require('node:child_process'),{once}=require('node:events'),{pathT
    await p.locator('#files').setInputFiles({name:'one.html',mimeType:'text/html',buffer:Buffer.from('<title>Сохранённый экран</title><p>Текст</p>')});
    await p.waitForSelector('.card');await p.locator('#libraryHome').click();
    await rename('Старое','Новое');await trash('Новое');await recover('Новое');
+   if(remote){
+     const board=new URL(await p.getByRole('link',{name:'Открыть Новое',exact:true}).getAttribute('href'),home).searchParams.get('item');
+     const job=await p.evaluate(async board=>{
+       await window.atlasHost.api('team',{action:'repo_save',board,root:'',paths:[],cli:true,mcp:false});
+       const grant=await window.atlasHost.api('team',{action:'tool_issue',board,anchor:{id:'one'},channel:'cli',text:'Проверить экран'});
+       return grant.id;
+     },board);
+     const state=()=>p.evaluate(async({board,job})=>{
+       const card=await window.atlasHost.api('team',{action:'state',board});
+       return card.jobs.find(row=>row.id===job).state;
+     },{board,job});
+     const prompt=p.getByRole('dialog',{name:'Переместить проект в корзину?'});
+     for(const cancel of [true,false]){
+       await menu('Новое').click();await p.getByRole('button',{name:'Удалить в корзину',exact:true}).click();
+       await prompt.waitFor();assert.match(await prompt.innerText(),/доступ инструментов отозван/);
+       assert.equal(await state(),'queued');
+       if(cancel){
+         assert.ok(await prompt.getByRole('button',{name:'Отмена'}).evaluate(node=>node===document.activeElement));
+         await p.keyboard.press('Escape');await prompt.waitFor({state:'hidden'});
+         assert.equal(await state(),'queued');
+       }else{
+         await prompt.getByRole('button',{name:'Удалить в корзину'}).click();
+         await menu('Новое').waitFor({state:'detached'});await undo();await menu('Новое').waitFor();
+         assert.equal(await state(),'cancelled');
+       }
+     }
+     console.log('PASS explicit permission warning, cancel leaves task intact, restore does not restart a task');
+   }
    await p.getByRole('link',{name:'Открыть Новое'}).click();await p.waitForSelector('.card[data-id="one"]');
    await p.waitForFunction(()=>document.querySelector('#projectname').textContent==='Новое');
    await p.locator('#libraryHome').click();
@@ -138,6 +215,7 @@ const {spawn}=require('node:child_process'),{once}=require('node:events'),{pathT
    await p.getByRole('button',{name:'Восстановить «Блокнот»'}).waitFor();
    await allTab.click();await trash('Личная доска');await trashTab.click();
    await p.locator('#libquery').fill('Блокнот');assert.equal(await p.locator('.trash-actions').count(),1);
+   assert.equal(await clear.textContent(),'Очистить найденное…');
    bulk=await confirmBulk('1 артефакт');assert.ok((await bulk.innerText()).includes('Остальные элементы останутся в корзине.'));
    await bulk.getByRole('button',{name:'Очистить корзину',exact:true}).click();
    await p.locator('#toast').filter({hasText:'Очистка завершена.'}).waitFor();

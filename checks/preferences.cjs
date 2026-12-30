@@ -192,6 +192,11 @@ async function checkRoles(browser,owner,peer,item,editor,server,errors){
     await field('Подписи кадров').selectOption('selected');
     await modal.getByRole('status').filter({hasText:'Изменения сохранены'}).waitFor();
     assert.equal((await settings()).profile.labels,'selected');
+    await modal.getByRole('status').getByRole('button',{name:'Отменить',exact:true}).click();
+    await modal.getByRole('status').filter({hasText:'Изменение отменено'}).waitFor();
+    assert.notEqual((await settings()).profile.labels,'selected');
+    await field('Подписи кадров').selectOption('selected');
+    await modal.getByRole('status').filter({hasText:'Изменения сохранены'}).waitFor();
     await field('Уменьшить движение').selectOption('always');
     await page.locator('html[data-atlas-reduce="always"] #atlasPreferences:not([aria-busy])').waitFor();
     assert.equal((await settings()).profile.reduce,'always');

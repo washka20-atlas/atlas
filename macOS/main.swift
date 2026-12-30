@@ -57,8 +57,13 @@ final class AtlasApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
     private var startupLinks: [URL] = []
     private var ready = false
     private var libraryStarted = false
+    private var components: AppComponents?
+    private var minimal: Bool { Bundle.main.url(forResource:"Components",withExtension:"json") != nil }
+    private var pendingCreate = false
+    private var checkingFromManager = false
     private var binaries: URL? { Bundle.main.executableURL?.deletingLastPathComponent() }
     private var hasLibrary: Bool {
+        if minimal { return components?.desktop != nil }
         guard let host = binaries?.appendingPathComponent("atlas-host") else { return false }
         return FileManager.default.isExecutableFile(atPath: host.path) &&
             FileManager.default.isExecutableFile(atPath: host.deletingLastPathComponent().appendingPathComponent("atlas-core").path)
@@ -90,7 +95,7 @@ final class AtlasApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         let systemDark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let variant = mode == "dark" || (mode == "system" && systemDark) ? "dark" : "light"
         guard iconVariant != variant,
-              let file = Bundle.main.resourceURL?.appendingPathComponent("ROOT/ui/atlas-\(variant).png"),
+              let file = Bundle.main.resourceURL?.appendingPathComponent((minimal ? "" : "ROOT/ui/")+"atlas-\(variant).png"),
               let image = NSImage(contentsOf: file) else { return }
         NSApp.applicationIconImage = image
         iconVariant = variant
@@ -99,6 +104,55 @@ final class AtlasApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
     func applicationDidFinishLaunching(_ notification: Notification) {
         applyIcon("system")
         buildMenu()
+        if minimal {
+            Task { @MainActor in await self.startMinimal() }
+            return
+        }
+        finishStartup()
+    }
+
+    @MainActor private func startMinimal() async {
+        guard let binaries,let state=profileDirectory() else { return }
+        do {
+            try FileManager.default.createDirectory(at:state,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+            let store=try AppComponents(state:state,binaries:binaries,label:label)
+            components=store
+            let host=PluginHost(binaries:binaries,state:state)
+            let catalog=try await host.catalog()
+            try await store.inspect()
+            let installed=Set(catalog.plugins.filter(\.installed).map(\.manifest.id))
+            let enabled=Set(catalog.plugins.filter(\.enabled).map(\.manifest.id))
+            if store.hasFiles { try await store.prune(installed) }
+            ready=true
+            if CommandLine.arguments.contains("--safe-mode") {
+                showRecovery()
+                return
+            }
+            guard let manager=managerForProfile() else { return }
+            startUpdates()
+            if !store.info(enabled).isEmpty || (!isTesting && UserDefaults.standard.bool(forKey:RecoveryWindow.manualStart)) {
+                manager.showFirstRun()
+            } else if enabled.contains("atlas.library") {
+                launchLibrary()
+            } else if enabled.contains("atlas.canvas") {
+                openWorkspace()
+            } else {
+                if catalog.plugins.contains(where:{$0.enabled && $0.manifest.panel=="service"}) { startBackground() }
+                if enabled.contains("atlas.artifacts") { manager.openArtifacts() }
+                else { manager.showFirstRun() }
+            }
+            if !startupLinks.isEmpty {
+                application(NSApp,open:startupLinks)
+                startupLinks.removeAll()
+            }
+        } catch {
+            ready=true
+            diagnostic("load","unavailable")
+            showRecovery()
+        }
+    }
+
+    private func finishStartup() {
         ready = true
         if CommandLine.arguments.contains("--safe-mode") || !hasLibrary {
             showRecovery()
@@ -173,9 +227,30 @@ final class AtlasApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         guard let state = profileDirectory(), let binaries else { return nil }
         if plugins == nil {
             let manager = PluginManager(binaries:binaries, state:state, label:label)
+            if let components {
+                manager.usesDownloads=true
+                manager.componentInfo={components.info($0)}
+                manager.downloadBytes={components.missingBytes($0)}
+                manager.hasComponents={components.hasFiles}
+                manager.ensureComponents={ids in try await components.ensure(ids)}
+                manager.pruneComponents={ [weak self] ids in
+                    if !AppComponents.required(ids).contains("desktop"), let self {
+                        guard self.windows.isEmpty else {throw PluginFailure(message:label("Сначала закройте документы.","Close your documents first."))}
+                        if self.libraryStarted { self.setLibrary(false) }
+                        for _ in 0..<150 {
+                            if self.service==nil {break}
+                            try await Task.sleep(nanoseconds:100_000_000)
+                        }
+                        guard self.service==nil else {throw PluginFailure(message:label("Служба ещё завершает работу. Повторите удаление.","Still shutting down. Try removing again."))}
+                    }
+                    try await components.prune(ids)
+                }
+                manager.createBoard={ [weak self] in self?.createBoard() }
+            }
             manager.libraryEnabled = { [weak self] in self?.libraryStarted == true }
             manager.recover = { [weak self] in self?.showRecovery() }
             manager.setLibrary = { [weak self] enabled in self?.setLibrary(enabled) }
+            manager.startBackground = { [weak self] in self?.startBackground() }
             manager.hasWindows = { [weak self] in self?.windows.isEmpty == false }
             manager.flushCommands = { [weak self] ids in
                 for window in self?.windows ?? [] { try await window.flushCommands(ids) }
@@ -217,11 +292,12 @@ final class AtlasApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         return plugins
     }
 
-    @MainActor private func serviceRequest(_ path: String, _ body: [String: Any]) async throws -> Data {
+    @MainActor private func serviceRequest(_ path: String, _ body: [String: Any], id:String?=nil) async throws -> Data {
         guard let origin else {
             throw PluginFailure(message:label("Служба ещё запускается. Попробуйте снова.", "The local service is starting. Try again."))
         }
-        let url = origin.appendingPathComponent("api/" + path)
+        var url = origin.appendingPathComponent("api/" + path)
+        if let id {url.append(queryItems:[URLQueryItem(name:"id",value:id)])}
         var request = URLRequest(url:url, timeoutInterval:15)
         request.httpMethod = "POST"
         request.httpBody = try JSONSerialization.data(withJSONObject:body)
@@ -275,6 +351,7 @@ final class AtlasApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         pendingLinks.removeAll()
         pendingProject = nil
         pendingCanvas = false
+        pendingCreate = false
         for controller in windows { controller.close() }
         disconnect()
     }
@@ -293,18 +370,29 @@ final class AtlasApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         guard let state = profileDirectory(), let binaries else { return }
         if recovery == nil {
             recovery = RecoveryWindow(state: state, binaries: binaries, testing: isTesting, label: label) { [weak self] in
-                self?.launchLibrary()
+                guard let self else{return}
+                if self.minimal { MainActor.assumeIsolated {self.managerForProfile()?.showHome()} }
+                else {self.launchLibrary()}
+            }
+            if let components {
+                recovery?.prepareRecovery = {
+                    if components.desktop == nil {
+                        let alert=NSAlert()
+                        alert.messageText=label("Скачать файлы для восстановления?", "Download files for recovery?")
+                        alert.informativeText=components.info(["atlas.library"])
+                        alert.addButton(withTitle:label("Скачать и восстановить", "Download and restore"))
+                        alert.addButton(withTitle:label("Отмена", "Cancel"))
+                        guard alert.runModal() == .alertFirstButtonReturn else { throw CancellationError() }
+                    }
+                    try await components.ensure(["atlas.library"])
+                }
             }
             recovery?.manage = { [weak self] in self?.showPlugins() }
         }
         recovery?.showWindow(nil)
     }
 
-    private func launchLibrary() {
-        guard hasLibrary else { showRecovery(); return }
-        recovery?.close()
-        if libraryStarted { newWindow(); return }
-        libraryStarted = true
+    private func startUpdates() {
         if updates.changed == nil {
             updates.changed = { [weak self] in self?.publishUpdates() }
             updates.checkPlugins = { [weak self] in
@@ -312,12 +400,69 @@ final class AtlasApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
             }
             updates.start()
         }
+    }
+
+    @MainActor private func createBoard() {
+        guard !pendingCreate else { return }
+        pendingCreate=true
+        if let origin {
+            Task { @MainActor in
+                if let url=await self.createBoardURL(origin) { self.openWindow(url) }
+            }
+        } else if !libraryStarted {
+            launchLibrary()
+        } else if windows.isEmpty {
+            openWindow(nil)
+        }
+    }
+
+    @MainActor private func createBoardURL(_ origin:URL) async -> URL? {
+        defer { pendingCreate=false }
+        let id=UUID().uuidString.lowercased()
+        let title=label("Новая доска","New board")
+        let pkg:[String:Any]=["schema":1,"key":id,"name":title,"screens":[],"files":[String:String]()]
+        let item:[String:Any]=["id":id,"kind":"board","title":title,"count":0,
+                               "time":Int(Date().timeIntervalSince1970*1000),"package":pkg]
+        do {
+            _=try await serviceRequest("items",["rev":0,"value":item],id:id)
+            return URL(string:"/index.html?item="+id,relativeTo:origin)?.absoluteURL
+        } catch {
+            let alert=NSAlert()
+            alert.messageText=label("Не удалось создать доску","Could not create board")
+            alert.informativeText=error.localizedDescription
+            alert.runModal()
+            return nil
+        }
+    }
+
+    private func startBackground() {
+        guard !libraryStarted,hasLibrary else{return}
+        libraryStarted=true
+        startUpdates()
+        startService()
+    }
+
+    private func launchLibrary() {
+        guard hasLibrary else {
+            pendingCreate=false
+            if minimal { showPlugins() } else {showRecovery()}
+            return
+        }
+        recovery?.close()
+        if libraryStarted { newWindow(); return }
+        libraryStarted = true
+        startUpdates()
         if windows.isEmpty { newWindow() }
         startService()
     }
 
     @objc func newWindow() {
-        if libraryStarted { openWindow(nil) } else { showRecovery() }
+        if libraryStarted {
+            if minimal, let runtime, runtime.handlers["library"] != true {
+                if runtime.handlers["canvas"] == true { MainActor.assumeIsolated {openWorkspace()} }
+                else {showPlugins()}
+            } else {openWindow(nil)}
+        } else if minimal {showPlugins()} else { showRecovery() }
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -328,8 +473,22 @@ final class AtlasApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
                 continue
             }
             guard atlasLink(url, origin: URL(string:"http://127.0.0.1")!) != nil else { continue }
+            if minimal && (!libraryStarted || runtime?.handlers["library"] != true) {
+                MainActor.assumeIsolated {
+                    managerForProfile()?.enableHome { [weak self] in
+                        guard let self else{return}
+                        if let origin=self.origin, let target=atlasLink(url,origin:origin) {self.openWindow(target)}
+                        else if self.pendingLinks.count<16 {
+                            self.pendingLinks.append(url)
+                            if !self.libraryStarted {self.launchLibrary()}
+                            else if self.windows.isEmpty {self.openWindow(nil)}
+                        }
+                    }
+                }
+                continue
+            }
             if !libraryStarted {
-                guard hasLibrary else { showRecovery(); continue }
+                guard hasLibrary else { if minimal {showPlugins()} else {showRecovery()}; continue }
                 let focus = NSApp.keyWindow
                 let responder = focus?.firstResponder
                 let alert = NSAlert()
@@ -410,7 +569,8 @@ final class AtlasApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         // A closing host still owns its profile until the termination callback.
         guard service == nil else { return }
         guard let state = profileDirectory() else { return }
-        guard let binaries, let root = Bundle.main.resourceURL?.appendingPathComponent("ROOT"), hasLibrary
+        let resources=components?.desktop?.appendingPathComponent("Resources") ?? Bundle.main.resourceURL
+        guard let binaries, let root = resources?.appendingPathComponent("ROOT"), hasLibrary
         else { showRecovery(); return }
         let child = Process(), input = Pipe(), output = Pipe()
         child.executableURL = binaries.appendingPathComponent("atlas-core")
@@ -454,10 +614,16 @@ final class AtlasApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
             DispatchQueue.main.async {
                 guard self.service === child, self.lifetime != nil, !self.stopping else { return }
                 self.origin = url
+                let create = self.pendingCreate
                 Task { @MainActor in
                     guard self.service === child, self.origin == url else { return }
                     do { try await self.applyPlugins([]) }
                     catch { self.diagnostic("load","unavailable") }
+                    if create {
+                        if let created=await self.createBoardURL(url), self.origin==url {
+                            self.windows.first?.start(origin:url,page:created)
+                        } else if self.origin==url { self.windows.first?.start(origin:url,page:nil) }
+                    }
                 }
                 self.plugins?.libraryChanged(true)
                 if let (action, line) = self.pendingFailure {
@@ -474,7 +640,7 @@ final class AtlasApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
                     pages.append(page)
                     self.pendingProject = nil
                 }
-                for window in self.windows {
+                for window in self.windows.dropFirst(create ? 1 : 0) {
                     window.start(origin: url, page: pages.isEmpty ? nil : pages.removeFirst())
                 }
                 for page in pages { self.openWindow(page) }
@@ -516,6 +682,35 @@ final class AtlasApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
     private func publishUpdates() {
         let state = updates.state(language)
         windows.forEach { $0.updateState(state) }
+        if checkingFromManager, state["checking"] as? Bool == false {
+            checkingFromManager=false
+            DispatchQueue.main.async { self.showNativeVersion() }
+        }
+    }
+    private func showNativeVersion() {
+        let current=updates.state(language)
+        let available=current["available"] as? Bool == true
+        let update=NSAlert()
+        if !(current["error"] as? String ?? "").isEmpty || current["betaError"] as? Bool == true {
+            update.messageText=label("Не удалось проверить обновления","Could not check for updates")
+            update.informativeText=label("Проверьте подключение и повторите.","Check your connection and try again.")
+            update.addButton(withTitle:label("Закрыть","Close"))
+            update.runModal()
+            return
+        }
+        let version=current[available ? "latest" : "version"] as? String ?? ""
+        update.messageText=appName+" "+version+(current["beta"] as? Bool == true ? " Beta" : "")
+        update.informativeText=current["notes"] as? String ?? ""
+        if available { update.addButton(withTitle:label("Обновить…","Update…")) }
+        update.addButton(withTitle:label("Закрыть","Close"))
+        let beta=NSButton(checkboxWithTitle:label("Получать бета-версии","Get beta releases"),target:nil,action:nil)
+        let enabled=current["betaEnabled"] as? Bool == true
+        beta.state=enabled ? .on : .off
+        beta.sizeToFit()
+        update.accessoryView=beta
+        let choice=update.runModal()
+        if (beta.state == .on) != enabled {updates.handle(enabled ? "betaOff" : "betaOn")}
+        else if available && choice == .alertFirstButtonReturn {updates.handle("install")}
     }
     func updateAction(_ action: String, from window: AtlasWindow) {
         if action=="plugins" {
@@ -529,7 +724,12 @@ final class AtlasApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         }
     }
     @objc private func showUpdates(_ sender: NSMenuItem) {
-        guard libraryStarted else {MainActor.assumeIsolated {managerForProfile()?.showUpdates()};return}
+        guard libraryStarted else {
+            startUpdates()
+            if sender.tag==1 { checkingFromManager=true;updates.handle("check") }
+            else {showNativeVersion()}
+            return
+        }
         if windows.isEmpty { newWindow() }
         let target = windows.first { $0.window?.isKeyWindow == true } ?? windows.last
         target?.showWindow(nil)
@@ -690,7 +890,8 @@ final class AtlasWindow: NSWindowController, NSWindowDelegate, NSToolbarDelegate
         web.configuration.userContentController.add(self, name:"atlasUpdates")
         web.configuration.userContentController.add(self, name:"atlasCanvas")
         web.configuration.userContentController.add(self, name:"atlasLibrary")
-        if Bundle.main.url(forResource:"atlas.artifacts",withExtension:"atlasplugin") != nil {
+        if Bundle.main.url(forResource:"atlas.artifacts",withExtension:"atlasplugin") != nil ||
+            Bundle.main.url(forResource:"Components",withExtension:"json") != nil {
             web.configuration.userContentController.add(self, name:"atlasArtifacts")
         }
         web.configuration.userContentController.add(self, name:"atlasIssue")

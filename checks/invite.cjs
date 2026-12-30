@@ -34,8 +34,10 @@ async function readLink(page) {
 }
 async function preview(page,link) {
   const modal=dialog(page);
-  await modal.getByLabel('Ссылка из сообщения').fill(link);
-  await button(modal,'Проверить приглашение').click();
+  await modal.getByLabel('Ссылка из сообщения').evaluate((input,value)=>{
+    input.value=value;
+    input.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertFromPaste'}));
+  },link);
   const next=button(modal,'Подключиться и сверить');
   await next.waitFor();
   assert.ok(await next.isDisabled());

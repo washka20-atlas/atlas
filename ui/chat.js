@@ -84,6 +84,7 @@ window.createTeamChat=function (root,ui) {
       if(selected)locationRow.append(pill('Прикрепить выделение',()=>chooseAttachment(selected)));
     }
     locationRow.hidden=!locationRow.childElementCount;
+    updateSend();
   }
   function selection(){
     if(!detached&&!attached&&!message.value&&!thread)attach(anchorInfo());
@@ -111,15 +112,29 @@ window.createTeamChat=function (root,ui) {
   const bindMentions=input=>window.bindAtlasMentions(input,()=>state,raw,()=>{if(services.ask)settings('helpers');});
   const picker=bindMentions(message);
   const askDraft=()=>askDialog('reply',{...picker.read(),draft:message.value});
+  const helper=window.createAtlasMentionActions(ui,message,picker,{
+    source:()=>editable()&&!waiting&&{anchor,thread},
+    more:askDraft,settled:updateSend,
+    async sent(result,original,props){
+      if(board()!==props.board||thread!==props.thread)return;
+      if(message.value===original){clearDraft();selection();}
+      if(filter==='people')filter='all';
+      focusAt=result.id;
+      await ui.updateBoard();
+      if(board()===props.board&&thread===props.thread)message.focus({preventScroll:true});
+    }
+  });
   const checkpoint='Экран изменится на месте. Атлас сохранит исходник в истории, даже если автокопии выключены.';
   function updateSend(){
-    send.disabled=waiting||!editable()||!message.value.trim();
+    actions.hidden=helper.refresh();
+    send.disabled=waiting||helper.busy()||!editable()||!message.value.trim();
   }
   function clearDraft(){
     message.value='';message.style.height='';attached=detached=false;storeDraft();updateSend();
   }
   async function submit(e){
-    e.preventDefault();if(waiting||!message.value.trim()||!editable())return;
+    e.preventDefault();if(waiting||helper.busy()||!message.value.trim()||!editable())return;
+    if(!helper.node.hidden)return helper.focus();
     const value=message.value,key=draftKey();
     const picked=picker.read();
     if(services.ask&&(picked.ambiguous||picked.targets.length))return askDialog('reply',{...picked,draft:value});
@@ -148,7 +163,7 @@ window.createTeamChat=function (root,ui) {
     const mention=button('@',picker.open,'at-mention');
     mention.setAttribute('aria-label','Выберите помощника');
     actions.append(mention,ask,audience,choose,send);
-    controls.append(message);composer.append(locationRow,controls,actions);
+    controls.append(message);composer.append(locationRow,controls,actions,helper.node);
     status.setAttribute('aria-live','polite');scroller.setAttribute('aria-label','История обсуждения');
     scroller.setAttribute('role','region');
     filters.setAttribute('role','group');filters.setAttribute('aria-label','Фильтр сообщений');

@@ -1,5 +1,6 @@
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 mod artifacts;
+mod components;
 mod legacy;
 mod plugins;
 use std::{
@@ -93,6 +94,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         .collect::<Result<Vec<_>, _>>()?;
     if legacy::dispatch(&path, &command)? {
         return Ok(());
+    }
+    if let [op, args @ ..] = command.as_slice()
+        && op == "components"
+    {
+        return components::dispatch(std::path::Path::new(&path), args);
     }
     if command == ["artifacts"] {
         return artifacts::dispatch(std::path::Path::new(&path));

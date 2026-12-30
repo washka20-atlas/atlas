@@ -89,8 +89,8 @@ window.createAtlasHub = function (hub) {
         <div class="libwrap">
           <section id="hub-home"><h1>Проекты</h1>
             <div class="hub-actions">
-              <details id="hub-files"><summary aria-label="Открыть…" title="Открыть…"><span>Импорт</span></summary><div id="hub-imports"><button id="libimport">Импорт HTML</button></div></details>
-              <button id="libnew" class="primary" aria-label="Создать холст"><span>Новый проект</span></button>
+              <details id="hub-files"><summary><span>Импорт</span></summary><div id="hub-imports"><button id="libimport">Импорт HTML</button></div></details>
+              <button id="libnew" class="primary"><span>Создать холст</span></button>
             </div>
           </section>
           <section id="hub-stream" hidden></section>
@@ -234,7 +234,7 @@ window.createAtlasHub = function (hub) {
     }
     const searching=!!api.query.value.trim(),custom=['inbox','work','chat','screens'].includes(page)&&!searching;
     stream.hidden=!custom;catalog.hidden=custom;
-    home.querySelector('.hub-actions').hidden=custom;
+    home.querySelector('.hub-actions').hidden=custom||kind==='trash';
     if(!custom||page==='screens')feed?.hide();
     home.querySelector('h1').textContent=searching?'Результаты поиска':custom?sections.find(([id])=>id===page)[1]:
       ({trash:'Корзина',board:'Холсты',artifact:'Артефакты'})[kind]||'Проекты';
@@ -427,6 +427,7 @@ window.createAtlasHub = function (hub) {
         pinned.clear();for(const id of load('pinned',[]))pinned.add(id);
         renderPins();api.render();
       }else if(event.key==='atlas-covers'){
+        for(const id of Object.keys(covers))delete covers[id];
         Object.assign(covers,load('covers',{}));api.render();
       }
     });
@@ -463,9 +464,21 @@ window.createAtlasHub = function (hub) {
       }
     }
   }
-  function pin(row) {
-    const id=key(row);if(pinned.has(id))pinned.delete(id);else pinned.add(id);
-    remember('pinned',[...pinned]);saveSettings({pinned:[...pinned]});renderPins();api.render();
+  function pin(row,restore) {
+    const id=key(row),before=pinned.has(id),next=restore??!before;
+    if(next===before)throw Error('Проект изменился в другом окне.');
+    if(next)pinned.add(id);else pinned.delete(id);
+    if(restore===undefined)api.offerUndo(next?'Закреплено':'Откреплено',()=>pin(row,before));
+    remember('pinned',[...pinned]);saveSettings({pinned:[...pinned]});
+    renderPins();api.render();api.focusActions(id);
+  }
+  function changeCover(row,screen,expected) {
+    const id=key(row),before=covers[id];
+    if(expected!==undefined&&before!==expected)throw Error('Проект изменился в другом окне.');
+    if(before===screen)return;
+    if(screen===undefined)delete covers[id];else covers[id]=screen;
+    if(expected===undefined)api.offerUndo('Обложка изменена',()=>changeCover(row,before,screen));
+    remember('covers',covers);saveSettings({covers:{...covers}});api.render();api.focusActions(id);
   }
   function renderPins() {
     if(api.driver)return;
@@ -511,7 +524,7 @@ window.createAtlasHub = function (hub) {
       const dlg=el('dialog','hub-modal');dlg.setAttribute('aria-label','Выбор обложки');
       dlg.append(el('h2','','Обложка проекта'));
       for(const screen of pkg(row)?.screens||[]) {
-        const b=button(screen.title||screen.id,()=>{covers[key(row)]=screen.id;remember('covers',covers);saveSettings({covers});dlg.close();api.refresh().catch(report);},'cover-choice');
+        const b=button(screen.title||screen.id,()=>{dlg.close();changeCover(row,screen.id);},'cover-choice');
         b.translate=false;dlg.append(b);
       }
       dlg.append(button('Закрыть',()=>dlg.close()));dlg.onclose=()=>dlg.remove();hub.append(dlg);dlg.showModal();

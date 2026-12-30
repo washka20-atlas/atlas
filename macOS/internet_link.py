@@ -11,7 +11,7 @@ import time
 import weakref
 from urllib.parse import urlsplit
 
-from direct import Direct
+from direct import Direct, transport_binary
 from gateways import Gateways, NODES
 from team_store import local, require, save_local
 
@@ -31,7 +31,7 @@ class Link:
         self.path=None
         self.failed_relay=''
         self.relay=config.get('relay','auto')
-        self.process = subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        self.process = subprocess.Popen([transport_binary(binary)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.DEVNULL, env={'PATH': '/usr/bin:/bin'})
         self.close = weakref.finalize(self, self._stop, self.process)
         try:

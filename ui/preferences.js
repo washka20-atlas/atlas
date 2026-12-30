@@ -493,6 +493,15 @@ window.atlasPreferences = (() => {
         try{await api('profile',{[key]:next});}
         catch(error){apply(previous);throw error;}
         show('Изменения сохранены');
+        if(next===previous)return;
+        const undo=button('Отменить',async()=>{
+          if(!control.isConnected||data.profile[key]!==next)return;
+          await api('profile',{[key]:previous});
+          apply(previous);
+          show('Изменение отменено');
+          control.focus({preventScroll:true});
+        });
+        status.append(' ',undo);
       });
     }
     const wheel=document.getElementById('wheelZoom');

@@ -1,5 +1,6 @@
 """Пакет со встроенной консольной службой. Окно запускает Swift."""
 from pathlib import Path
+import os
 
 src = Path(SPECPATH)
 assets = ["atlas-host.js", "atlas-review.css", "atlas-review.js"]
@@ -16,5 +17,6 @@ a = Analysis(
 pyz = PYZ(a.pure)
 host = EXE(pyz, a.scripts, [], exclude_binaries=True, name="atlas-host", console=True, upx=False)
 directory = COLLECT(host, a.binaries, a.datas, name="atlas-host", upx=False)
-app = BUNDLE(directory, name="Атлас.app", icon=str(src / "Atlas.icns"),
-             bundle_identifier="local.artifactcanvas.Atlas")
+if os.environ.get('ATLAS_COMPONENT_BUILD') != '1':
+    app = BUNDLE(directory, name="Атлас.app", icon=str(src / "Atlas.icns"),
+                 bundle_identifier="local.artifactcanvas.Atlas")

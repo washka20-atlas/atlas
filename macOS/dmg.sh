@@ -4,7 +4,7 @@ umask 022
 
 out=$(cd "${1:?Укажите папку сборки}" && pwd -P)
 app="$out/Атлас.app"
-[[ -d "$app" && ! -L "$app" && -x "$app/Contents/MacOS/atlas-host" && -x "$app/Contents/MacOS/atlas-sync" ]] || {
+[[ -d "$app" && ! -L "$app" && -x "$app/Contents/MacOS/Atlas" && -x "$app/Contents/MacOS/atlas-core" ]] || {
     echo 'Сначала соберите приложение командой macOS/build.sh.' >&2
     exit 1
 }
