@@ -5,7 +5,7 @@ const os=require('node:os');
 const path=require('node:path');
 const {client,configuredLibrary}=require('./clients.cjs');
 const engine=process.env.ATLAS_ENGINE||'chromium';
-const browserType=require(process.env.ATLAS_PLAYWRIGHT||'playwright')[engine];
+const browserType=require('./browser.cjs')[engine];
 
 const count=16;
 const pixel='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';

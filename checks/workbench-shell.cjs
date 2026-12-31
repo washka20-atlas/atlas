@@ -1,6 +1,6 @@
 // UI coverage for keyboard/search, canvas history, small windows and library states.
 const assert=require('node:assert/strict'),path=require('node:path');
-const {chromium}=require(process.env.ATLAS_PLAYWRIGHT||'playwright');
+const {chromium}=require('./browser.cjs');
 (async()=>{
  const [origin,out]=process.argv.slice(2),browser=await chromium.launch({executablePath:process.env.ATLAS_EXECUTABLE,headless:true});
  try{

@@ -15,7 +15,7 @@ body {
   --au-soft:#1d4035;
   --au-error:#ffb69e;
 }
-.au-dialog [hidden],#atlasBar #atlasUpdateButton[hidden],#library #atlasUpdateButton[hidden]{display:none!important}
+#atlasBar #atlasUpdateButton[hidden],#library #atlasUpdateButton[hidden]{display:none!important}
 .au-view svg,#atlasUpdateButton svg{
   stroke:currentColor;fill:none;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;
   width:16px;height:16px;flex:none
@@ -31,26 +31,14 @@ body {
   background:var(--au-soft);color:var(--au-color);box-shadow:inset 0 0 0 1px color-mix(in srgb,currentColor 20%,transparent);
 }
 #atlasUpdateButton .au-number{font-variant-numeric:tabular-nums;font-weight:470}
-#atlasUpdateButton:focus-visible,.au-dialog button:focus-visible{outline:2px solid var(--focus);outline-offset:3px}
+#atlasUpdateButton:focus-visible{outline:2px solid var(--focus);outline-offset:3px}
 #atlasBar:has(#atlasUpdateButton:not([hidden])) .ws-options{gap:7px}
 #atlasBar:has(#atlasUpdateButton:not([hidden])) #teamServer{min-width:0;overflow:hidden;text-overflow:ellipsis}
 #atlasBar:has(#atlasUpdateButton:not([hidden])) .ws-profile{flex-shrink:0}
 #atlasBar:has(#atlasUpdateButton:not([hidden])) #teamInvite{flex-shrink:0}
 
-.au-dialog {
-  width:min(522px,calc(100vw - 28px));max-width:none;padding:0;
-  max-height:calc(100dvh - 28px);margin:auto;border-radius:17px;border:1px solid var(--line);
-  background:var(--surface);color:var(--ink);box-shadow:0 20px 70px #080e182c;
-  text-align:left;overflow:hidden;--au-space:24px;
-  font:450 14px/1.55 Onest,-apple-system,sans-serif;
-}
-.au-dialog::backdrop{background:var(--backdrop,#080e1899)}
-.au-dialog[open]{display:grid;grid-template-rows:minmax(0,1fr) auto}
-.au-dialog .au-content{min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain;scroll-padding-top:95px}
-.au-dialog .au-view{padding:0 var(--au-space) 18px}
-.au-dialog .au-top{position:sticky;top:0;z-index:1;background:var(--surface);padding-top:var(--au-space)}
-.au-dialog :is(h2,h3,p),.atlas-preferences .au-view :is(h3,p){margin:0}
-.au-dialog button,.atlas-preferences .au-view button{font:550 13px/1.4 Onest,-apple-system,sans-serif}
+.atlas-preferences .au-view :is(h3,p){margin:0}
+.atlas-preferences .au-view button{font:550 13px/1.4 Onest,-apple-system,sans-serif}
 .au-view{font:450 14px/1.55 Onest,-apple-system,sans-serif;overflow-wrap:anywhere;min-width:0}
 .au-top{display:flex;align-items:center;gap:12px;padding-bottom:18px;border-bottom:1px solid var(--line)}
 .au-logo{width:53px;height:53px;flex:none;object-fit:contain;display:block;margin-left:-4px}
@@ -60,8 +48,6 @@ body {
 .au-versions{display:flex;align-items:center;flex-wrap:wrap;gap:6px;color:var(--muted);font-variant-numeric:tabular-nums;margin-top:3px}
 .au-versions b{font-weight:620;color:var(--ink)}
 .au-versions:has(span) b{color:var(--au-color)}
-.au-close{display:grid;place-items:center;align-self:start;margin:-5px -5px 0 auto;min-width:30px;min-height:30px;color:var(--muted)}
-.au-view .au-close svg{width:18px;height:18px}
 .au-view .au-subheading,.au-controls,.au-footer {
   display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap
 }
@@ -73,14 +59,12 @@ body {
 .au-notes li::marker{color:var(--au-color)}
 .au-view :is(p.au-error,p.au-beta-warning){color:var(--au-error);padding-top:14px;line-height:1.48}
 .au-controls{padding:16px 0;border-bottom:1px solid var(--line)}
-.au-dialog .au-controls{margin-top:20px;padding:14px 0 0;border-top:1px solid var(--line);border-bottom:0}
 .au-view .au-last{font-size:12px;color:var(--muted);flex:1;min-width:min(100%,155px)}
 .au-view .au-live>span+time{display:block}
 .au-view .au-live:empty,.au-view .au-last:has(.au-live:empty){display:none}
 .au-view .au-plugins{color:var(--accent);padding:7px 4px}
 .au-view .au-check{padding:7px 10px;border:1px solid var(--line);border-radius:8px;margin-left:auto}
-.au-dialog .au-check:disabled,.au-dialog .au-install:disabled{opacity:.6;cursor:default}
-.au-dialog .au-release,.atlas-preferences .au-view .au-release {
+.atlas-preferences .au-view .au-release {
   display:inline-flex;align-items:center;gap:4px;min-height:27px;
   border:none;padding:2px 0;color:var(--accent);font-size:13px;font-weight:500;background:none;
 }
@@ -88,13 +72,12 @@ body {
 .au-view .au-release:hover{text-decoration:underline;text-underline-offset:3px}
 .au-footer{width:100%;gap:16px}
 .au-footer .au-restart{margin:0;flex:1;min-width:150px;overflow-wrap:anywhere;font-size:12px;color:var(--muted)}
-.au-dialog .au-footer{padding:16px var(--au-space);border-top:1px solid var(--line);background:var(--base)}
-.au-dialog .au-install,.atlas-preferences .au-footer button.au-install {
+.atlas-preferences .au-footer button.au-install {
   background:var(--au-action);color:var(--au-on-action);border:0;
   min-height:38px;border-radius:8px;padding:8px 14px;font-weight:570;
 }
-.au-dialog .au-install:hover:enabled,.atlas-preferences .au-footer button.au-install:hover:enabled{background:var(--au-hover)}
-.atlas-preferences .ap-footer:has(.au-footer[hidden]){display:none}
+.atlas-preferences .au-footer button.au-install:hover:enabled{background:var(--au-hover)}
+.atlas-preferences .ap-footer:has(.au-footer[hidden]):has(.ap-status:empty):has(.ap-question[hidden]){display:none}
 
 @media(max-width:1410px){
   #atlasBar:has(#atlasUpdateButton:not([hidden])) .ws-profile :not(.ws-avatar){display:none}
@@ -119,14 +102,6 @@ body {
   #atlasUpdateButton[data-kind=beta]::before{content:'β';font-size:18px;font-weight:650}
 }
 @media(max-width:475px){
-  .au-dialog{--au-space:17px}
-  .au-dialog .au-heading{font-size:17px}
-  .au-dialog .au-logo{width:43px;height:43px}
-  .au-dialog .au-top{gap:8px;padding-bottom:14px}
-  .au-dialog .au-controls{align-items:flex-start}
-  .au-dialog .au-check{margin-left:0}
-  .au-dialog .au-footer{gap:10px}
-  .au-dialog .au-install{width:100%}
   #library .libbar #atlasUpdateButton{padding-inline:7px}
 }
 @media(max-width:375px){

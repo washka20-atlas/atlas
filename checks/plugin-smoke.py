@@ -79,7 +79,7 @@ with tempfile.TemporaryDirectory() as work:
     print("PASS duplicate IDs, denied permissions, cycles, command conflict and atomic consent")
     subprocess.run(['xcrun','swiftc','-swift-version','5','-module-cache-path',str(out/'modules'),
                     root/'macOS/Plugins.swift',root/'macOS/PluginManager.swift',root/'macOS/Artifacts.swift',
-                    root/'macOS/PluginUpdates.swift',root/'checks/plugin-smoke.swift',
+                    root/'macOS/PluginUpdates.swift',root/'macOS/PluginBridge.swift',root/'macOS/WorkspacePlugins.swift',root/'checks/plugin-smoke.swift',
                     '-o',out/'PluginSmoke'],check=True,timeout=180)
     subprocess.run([out/'PluginSmoke',bin_dir,out],env=env,check=True,timeout=70)
     p=call('catalog')['plugins'][0]

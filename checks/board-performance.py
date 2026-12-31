@@ -142,8 +142,8 @@ def webkit_dir():
     env=dict(os.environ)
     if 'PLAYWRIGHT_BROWSERS_PATH' not in env and (ROOT.parent/'pw-browsers').is_dir():
         env['PLAYWRIGHT_BROWSERS_PATH']=str(ROOT.parent/'pw-browsers')
-    exe=subprocess.check_output(['node','-p',"require(process.env.ATLAS_PLAYWRIGHT || 'playwright').webkit.executablePath()"],
-                                cwd=ROOT,env=env,text=True,stderr=subprocess.DEVNULL,timeout=12)
+    exe=subprocess.check_output(['node','-p',"require('./checks/browser.cjs').webkit.executablePath()"],
+                                cwd=ROOT,env=env,text=True,timeout=12)
     path=Path(exe.strip()).resolve(strict=True)
     require(path.name=='pw_run.sh' and (path.parent/'Playwright.app').is_dir())
     return path.parent

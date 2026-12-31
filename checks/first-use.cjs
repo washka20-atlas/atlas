@@ -1,7 +1,7 @@
 // Regression check for library reuse, folder imports and the live fullscreen player.
 const assert=require('node:assert/strict'),fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path');
 const {spawn}=require('node:child_process'),{once}=require('node:events');
-const pw=require(process.env.ATLAS_PLAYWRIGHT||'playwright');
+const pw=require('./browser.cjs');
 (async()=>{
  const root=path.resolve(__dirname,'..'),tmp=await fs.mkdtemp(path.join(os.tmpdir(),'atlas-first-use-'));
  const web=path.join(tmp,'app'),folder=path.join(tmp,'Проект май');await fs.mkdir(web);await fs.mkdir(folder);

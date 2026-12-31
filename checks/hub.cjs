@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const {pathToFileURL} = require('node:url');
-const browserType = require(process.env.ATLAS_PLAYWRIGHT || 'playwright')[process.env.ATLAS_ENGINE || 'chromium'];
+const browserType = require('./browser.cjs')[process.env.ATLAS_ENGINE || 'chromium'];
 
 (async () => {
   const browser = await browserType.launch({executablePath:process.env.ATLAS_EXECUTABLE});

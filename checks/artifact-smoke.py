@@ -1,5 +1,6 @@
 """Exercise the actual macOS WebKit plug-in and a signed upgrade on temporary profiles."""
 import hashlib
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -14,7 +15,7 @@ contents=Path(sys.argv[1]).resolve()/'Contents'
 out=Path(sys.argv[2]).resolve()
 out.mkdir(parents=True,exist_ok=True)
 binary=out/'ArtifactSmoke'
-sources=[root/'macOS'/f'{name}.swift' for name in ('Plugins','PluginManager','PluginUpdates','Artifacts')]
+sources=[root/'macOS'/f'{name}.swift' for name in ('Plugins','PluginBridge','PluginManager','PluginUpdates','WorkspacePlugins','Artifacts')]
 subprocess.run(['xcrun','swiftc','-swift-version','5','-module-cache-path',out/'modules',*sources,
                 Path(__file__).with_suffix('.swift'),'-o',binary],check=True,timeout=160)
 package=contents/'Resources/atlas.artifacts.atlasplugin'
@@ -42,7 +43,7 @@ def probe(bin_dir,update=False):
         subprocess.run([binary,state,bin_dir,*(["--update"] if update else [])],env=env,check=True,timeout=100)
         copy=state/'Upgrade-0.5.0/library.sqlite3'
         assert copy.is_file()
-        with sqlite3.connect(copy.as_uri()+'?mode=ro',uri=True) as saved:
+        with closing(sqlite3.connect(copy.as_uri()+'?mode=ro',uri=True)) as saved:
             assert saved.execute("SELECT k,rev FROM records WHERE space='items'").fetchall()==[('old',7)]
         for f in source.rglob('*'):
             if f.is_file():assert f.read_bytes()==(state/'Export'/f.relative_to(source)).read_bytes()
@@ -69,8 +70,9 @@ if '--update' in sys.argv:
     shutil.copy2(target/'release/atlas-core',fixture/'MacOS/atlas-core')
     shutil.copy2(package,fixture/'Resources'/package.name)
     release=json.loads(package.read_bytes())
-    release['manifest']['version']='0.1.1'
-    release['js']+="\n;document.body.dataset.release='0.1.1'"
+    version,patch=release['manifest']['version'].rsplit('.',1)
+    release['manifest']['version']=version+'.'+str(int(patch)+1)
+    release['js']+="\n;document.body.dataset.release='updated'"
     sample=out/package.name
     sample.write_text(json.dumps(release))
     candidate=build(fixture_cards(publisher/'fixtures/project.json'),[sample],1)

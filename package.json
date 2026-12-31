@@ -1,6 +1,6 @@
 {
   "name": "atlas-canvas",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "private": true,
   "devDependencies": {
     "playwright": "1.66.1"

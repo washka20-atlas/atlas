@@ -9,7 +9,7 @@
       file.hidden=false;
       file.onclick=()=>native.postMessage('openFile');
     }
-    button.onclick=()=>native?native.postMessage('plugins'):location.reload();
+    button.onclick=()=>native?native.postMessage('enable'):location.reload();
     const hash=new URLSearchParams(location.hash.slice(1));
     if(hash.has('target')||hash.has('project')){
       const notice=document.querySelector('p');
@@ -45,13 +45,14 @@
       if(Array.isArray(ids)&&ids.length<=50000)reply=ids;
     });
     await window.atlasPluginHost.register({
-      stop(){reply=null;},
+      stop(){reply=last=null;},
       ready(resumed){
         if(last)send('state',{...last,language:language()});
-        if(resumed)window.dispatchEvent(new Event('atlas-library-reload'));
+        if(resumed||document.getElementById('libresults')?.childElementCount)window.dispatchEvent(new Event('atlas-library-reload'));
       }
     });
     return {
+      get active(){return document.documentElement.dataset.libraryPlugin==='ready';},
       get filter(){return filter;},
       state(data){last={type:'library.changed',language:language(),filter,...data};send('state',last);},
       select(rows,kind,query,sort){

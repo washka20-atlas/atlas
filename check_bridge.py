@@ -11,7 +11,7 @@ with tempfile.TemporaryDirectory() as tmp:
     root.mkdir()
     (root/'screens.json').write_text(json.dumps({'screens':[{'id':'home','file':'home.html'}]}))
     (root/'home.html').write_text('<title>Старт</title><a data-proto-goto="home">Старт</a>')
-    proc=subprocess.Popen([sys.executable,str(app/'mcp.py'),str(root)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1'})
+    proc=subprocess.Popen([sys.executable,str(app/'mcp.py'),str(root)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1','HOME':tmp,'ATLAS_STATE_DIR':tmp})
     counter=0
     def send(method,params=None):
         global counter
@@ -34,7 +34,9 @@ with tempfile.TemporaryDirectory() as tmp:
     assert call('put_screen',id='check',html='stale',expected_sha256='bad')['isError']
     changed=call('put_screen',id='check',html='<p>Обновлено</p>',expected_sha256=current['sha256'])
     assert changed['sha256']!=current['sha256']
-    assert call('show_screen',mode='play',id='check')['queued']==json.loads((root/'canvas-command.json').read_text())
+    assert 'show_screen' not in names and call('show_screen',mode='play',id='check')['isError']
+    assert not (root/'canvas-command.json').exists()
+    assert call('get_browser_url')['isError']
     assert len(call('list_screens'))==2
     (root/'canvas-view.json').write_text('{"selected":"check"}')
     assert call('get_view')['selected']=='check'

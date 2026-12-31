@@ -1,6 +1,6 @@
 # Your first decision in Atlas
 
-[Install Atlas for macOS](macos.md) and open the app. On a new Mac, choose **Create board** to download Canvas and Library and start working. Choose **Open HTML** for a single file. You can add or remove other tools in **All plugins**. With an existing library, download the shared files for your selected tools if prompted.
+[Install Atlas for macOS](macos.md) and open the app. **Create board** downloads Canvas and the shared document runtime. You can add Library later to browse your saved boards. **Open HTML** opens a single file with Artifacts. **Choose a set** previews the tools and download size for Team, Design or Personal. Use **All plugins** to build your own set or **Load from disk** for a local package.
 
 Choose **Run setup again** in the sidebar to revisit your preferences, or **Tutorial** to jump into practice.
 

@@ -1,5 +1,6 @@
 """Exercise the actual minimal shell with one throwaway profile and no personal data."""
 import argparse
+from contextlib import closing
 import os
 from pathlib import Path
 import runpy
@@ -29,8 +30,8 @@ with tempfile.TemporaryDirectory(prefix='atlas-clean-window-') as name:
     package = str(options.packages.resolve(strict=True)) if options.packages else '-'
     subprocess.run([binary,'live' if options.live else 'local',package,app.parent],
                    check=True,env=env,cwd=root,timeout=215)
-    with sqlite3.connect((state/'library.sqlite3').as_uri()+'?mode=ro',uri=True) as db:
+    with closing(sqlite3.connect((state/'library.sqlite3').as_uri()+'?mode=ro',uri=True)) as db:
         assert db.execute("SELECT COUNT(*) FROM records WHERE space='items' AND json_extract(CAST(body AS TEXT),'$.kind')='board'").fetchone()==(1,)
-    with sqlite3.connect((state/'Plugins.sqlite3').as_uri()+'?mode=ro',uri=True) as db:
-        assert db.execute('SELECT count(*) FROM packages').fetchone()==(0,)
+    with closing(sqlite3.connect((state/'Plugins.sqlite3').as_uri()+'?mode=ro',uri=True)) as db:
+        assert db.execute('SELECT (SELECT count(*) FROM packages)+(SELECT count(*) FROM workspace_packages)').fetchone()==(0,)
     print('PASS board retained, zero installed plugins')

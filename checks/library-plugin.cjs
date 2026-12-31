@@ -5,7 +5,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const {client, configuredLibrary} = require('./clients.cjs');
-const playwright = require(process.env.ATLAS_PLAYWRIGHT || 'playwright');
+const playwright = require('./browser.cjs');
 
 function fixture(key, title, pages) {
   const screens = pages.map((page, i) => ({
@@ -48,6 +48,7 @@ async function seed(host) {
     const engine = process.env.ATLAS_ENGINE || 'webkit';
     browser = await playwright[engine].launch({headless:true,executablePath:process.env.ATLAS_EXECUTABLE});
     const page = await browser.newPage({locale:'ru-RU',viewport:{width:1250,height:850},reducedMotion:'reduce'});
+    page.setDefaultTimeout(9000);
     const errors = [];
     page.on('pageerror', e => errors.push(e.stack||e.message));
     const library = host.origin+'/index.html?library';
@@ -142,8 +143,76 @@ async function seed(host) {
     registry({action:'disable',id:'atlas.library'});
     assert.equal(registry({action:'libraryStatus'}).enabled,false);
     await page.goto(library);
-    await page.getByText('Библиотека отключена',{exact:true}).waitFor();
-    assert.equal(await page.locator('#libresults').count(),0);
+    if(Object.hasOwn(registry({action:'handlers'}),'sections')){
+      const set=async (key,enabled)=>{
+        const id='atlas.'+key;
+        if(enabled){
+          const ids=[id],plan=registry({action:'plan',ids});
+          registry({action:'enable',ids,approved:Object.fromEntries(plan.map(p=>[p.manifest.id,p.hash]))});
+        }else registry({action:'disable',id});
+        const snapshot=await host.api('services',{});
+        assert.equal((snapshot.handlers[key]??snapshot.services[key]),enabled);
+      };
+      const rail=page.locator('#hub-nav');
+      await rail.getByRole('button',{name:'Проекты',exact:true}).click();
+      await page.getByRole('link',{name:'Открыть Личный заказ',exact:true}).waitFor();
+      assert.equal(await page.locator('[data-filter=trash]').count(),0);
+      assert.equal(await page.locator('#atlasPaused[open]').count(),0);
+      await set('projects',false);
+      await page.locator('.libtabs button').first().waitFor({state:'detached'});
+      await button('Холсты').click();
+      await page.getByRole('heading',{name:'Холсты',exact:true}).waitFor();
+      const embedded=fixture('from-import','Импорт без проектов',['Страница']);
+      await page.locator('#libfiles').setInputFiles({name:'board.html',mimeType:'text/html',
+        buffer:Buffer.from('<script id="seed" type="application/json">'+JSON.stringify(embedded)+'</script>')});
+      await page.getByRole('link',{name:'Открыть Импорт без проектов',exact:true}).waitFor();
+      await set('projects',true);
+      await rail.getByRole('button',{name:'Все экраны'}).click();
+      await page.locator('#hub-stream .hub-screens').waitFor();
+      const query=await page.locator('#libquery').elementHandle();
+      for(const [key,selector] of Object.entries({
+        inbox:'[data-nav=inbox]',projects:'[data-nav=folder]',boards:'[data-filter=board]',
+        artifacts:'[data-filter=artifact]',tasks:'[data-nav=work]',discussions:'[data-nav=chat]',screens:'[data-nav=screens]'
+      })){
+        await set(key,false);
+        await page.locator(selector).waitFor({state:'detached'});
+        assert.equal(await page.locator('#hub-stream .hub-screens').count(),key==='screens'?0:1);
+        await set(key,true);
+        await page.locator(selector).waitFor({state:'attached'});
+        await page.locator('#hub-stream .hub-screens').waitFor();
+        assert.equal(await page.locator(selector).count(),1);
+      }
+      assert.equal(await query.evaluate(input=>input===document.querySelector('#libquery')),true);
+      for(const key of ['projects','screens','boards','inbox','discussions','artifacts'])await set(key,false);
+      await page.locator('#hub-nav [data-nav=work][aria-current=page]').waitFor();
+      await page.reload();
+      await page.locator('#hub-nav [data-nav=work][aria-current=page]').waitFor();
+      assert.equal(await rail.getByRole('button').count(),1);
+      assert.equal(await page.locator('#atlasPaused[open]').count(),0);
+      await set('tasks',false);
+      await page.locator('#hub-stream').getByText('Выберите разделы для работы.').waitFor();
+      await page.reload();
+      await page.getByText('Библиотека отключена',{exact:true}).waitFor();
+      assert.equal(await page.locator('#libresults').count(),0);
+      for(const key of ['projects','screens','boards','inbox','discussions','artifacts','tasks','library'])await set(key,true);
+      await home();
+      await page.locator('#hub-pins').getByRole('link',{name:'Личный заказ'}).waitFor();
+      await set('library',false);
+      await page.locator('[data-filter=trash]').waitFor({state:'detached'});
+      await page.locator('#libquery').fill('Личный заказ');
+      await page.getByRole('link',{name:'Открыть Личный заказ',exact:true}).waitFor();
+      await set('library',true);
+      await page.waitForFunction(()=>document.documentElement.dataset.libraryPlugin==='ready').catch(async error=>{
+        console.error(errors,await page.evaluate(()=>[document.documentElement.dataset.libraryPlugin,window.atlasPagePaused,document.querySelector('#atlasPausedDetail')?.textContent,window.atlasScope.sectionEnabled('trash')]));
+        throw error;
+      });
+      await page.locator('#hub-pins').getByRole('link',{name:'Личный заказ'}).waitFor();
+      assert.equal(await page.locator('#libquery').inputValue(),'Личный заказ');
+      console.log('PASS independent registry sections, tasks without Library, no sections, recovery and draft');
+    }else{
+      await page.getByText('Библиотека отключена',{exact:true}).waitFor();
+      assert.equal(await page.locator('#libresults').count(),0);
+    }
     await page.evaluate(()=>{
       const id='shared-'+'a'.repeat(32);
       const hash=new URLSearchParams({target:'atlas://frame#board='+id+'&frame=s1'});

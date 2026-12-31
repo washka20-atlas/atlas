@@ -46,7 +46,7 @@ window.atlasScope=(()=>{
   const library=params.has('library')&&!params.get('item');
   const services={
     get ask(){return this.tasks&&this.assistants;},
-    get inbox(){return this.team||this.tasks||this.discussions;}
+    get inbox(){return parts.inbox??(this.team||this.tasks||this.discussions);}
   };
   for(const name of ['discussions','tasks','assistants','backups','notifications','tools','lessons','diagnostics','team']){
     Object.defineProperty(services,name,{enumerable:true,get:()=>window.atlasServices?.[name]!==false});
@@ -61,7 +61,17 @@ window.atlasScope=(()=>{
   addEventListener('atlas-services-changed',()=>{
     for(const node of document.querySelectorAll('[data-atlas-control]'))node.hidden=!services[node.dataset.atlasControl];
   });
+  let parts={};
+  function applySections(handlers){
+    if(!Object.hasOwn(handlers,'projects'))return;
+    const keys=['projects','inbox','screens','boards','artifacts','library'];
+    if(keys.some(key=>typeof handlers[key]!=='boolean')||keys.every(key=>parts[key]===handlers[key]))return;
+    parts=Object.fromEntries(keys.map(key=>[key,handlers[key]]));
+    dispatchEvent(new Event('atlas-sections'));
+  }
   function sectionEnabled(id){
+    const part=({folder:'projects',home:'projects',screens:'screens',board:'boards',artifact:'artifacts',trash:'library'})[id];
+    if(part)return parts[part]!==false;
     return id==='chat'?services.discussions:id==='work'?services.tasks:id==='inbox'?services.inbox:true;
   }
   function available(p){return !!p&&!['revoked','denied'].includes(p.state);}
@@ -194,6 +204,6 @@ window.atlasScope=(()=>{
     if(!library&&data)saveView(true);
     return goToScene('/index.html?library#'+hash,Promise.all([saveQueue,writeQueue]));
   }
-  return {icon,services,serviceControl,sections,sectionEnabled,kind,label,available,projectLink,picker,questionKey,count,frameLoading,fitPreview,section,discuss:board=>section('chat',board),
+  return {icon,services,serviceControl,sections,sectionEnabled,applySections,kind,label,available,projectLink,picker,questionKey,count,frameLoading,fitPreview,section,discuss:board=>section('chat',board),
     bind,depart,push,checkpoint,previous,backLabel,back};
 })();

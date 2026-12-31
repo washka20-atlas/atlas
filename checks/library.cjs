@@ -1,4 +1,4 @@
-const {chromium}=require(process.env.ATLAS_PLAYWRIGHT || 'playwright');
+const {chromium}=require('./browser.cjs');
 const assert=require('node:assert/strict'),path=require('node:path');
 const {pathToFileURL}=require('node:url');
 (async()=>{

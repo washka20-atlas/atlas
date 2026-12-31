@@ -5,7 +5,7 @@ const path = require('node:path');
 const {execFileSync} = require('node:child_process');
 const {pathToFileURL} = require('node:url');
 const engine = process.env.ATLAS_ENGINE || 'chromium';
-const browserType = require(process.env.ATLAS_PLAYWRIGHT || 'playwright')[engine];
+const browserType = require('./browser.cjs')[engine];
 const root = path.resolve(__dirname, '..');
 
 const byRole = (scope,role,name) => scope.getByRole(role,{name,exact:true});

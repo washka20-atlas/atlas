@@ -1,7 +1,7 @@
 // Guard against accepting stale resources and losing context when a screen is renamed/removed.
 const assert=require('node:assert/strict'),path=require('node:path');
 const {randomUUID,createHash}=require('node:crypto'),{execFileSync}=require('node:child_process');
-const {chromium}=require(process.env.ATLAS_PLAYWRIGHT||'playwright');
+const {chromium}=require('./browser.cjs');
 (async()=>{
  const [origin,peer,state,out]=process.argv.slice(2),id=randomUUID(),route='/index.html?item='+id,root=path.resolve(__dirname,'..');
  async function api(endpoint,body,server=origin,valid=true){

@@ -84,7 +84,21 @@ pub(super) fn bundled(db: &Connection, id: &str) -> Result<Option<Item>> {
     if revoked(db, hash)? {
         return Ok(None);
     }
-    let path = std::env::current_exe()?.with_file_name(format!("../Resources/{id}.atlasplugin"));
+    let mut path =
+        std::env::current_exe()?.with_file_name(format!("../Resources/{id}.atlasplugin"));
+    if is_section(id)
+        && let Some(registry) = db.path()
+    {
+        let database = Path::new(registry).with_file_name("library.sqlite3");
+        if let Some(store) = crate::components::Store::from_bundle(&database)? {
+            path = store
+                .path("desktop")?
+                .join(format!("Resources/{id}.atlasplugin"));
+            if !path.try_exists()? {
+                return Ok(None);
+            }
+        }
+    }
     let p = item(bounded_file(&path, MAX_PACKAGE)?, vec![], false, None)?;
     if p.hash != hash || p.manifest.id != id {
         return Err(format!("Повреждён встроенный плагин {id}").into());
@@ -92,6 +106,7 @@ pub(super) fn bundled(db: &Connection, id: &str) -> Result<Option<Item>> {
     Ok(Some(p))
 }
 pub(super) fn init(db: &Connection) -> Result<()> {
+    workspace_registry(db)?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS release_state(
         id INTEGER PRIMARY KEY CHECK(id=1),seq INTEGER NOT NULL DEFAULT 0,body BLOB,sig BLOB,
         checked INTEGER NOT NULL DEFAULT 0,beta INTEGER NOT NULL DEFAULT 0,seeded INTEGER NOT NULL DEFAULT 0);
@@ -100,6 +115,15 @@ pub(super) fn init(db: &Connection) -> Result<()> {
         CREATE TABLE IF NOT EXISTS builtins(id TEXT PRIMARY KEY,hash TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS previous_packages(id TEXT PRIMARY KEY,package BLOB,signature BLOB);")?;
     for (id, hash) in builtins() {
+        if is_section(id)
+            && !db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM packages WHERE id=? AND enabled=1)",
+                [LIBRARY],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            continue;
+        }
         if let Some(hash) = hash
             && !recorded(db, id, hash)?
             && let Ok(Some(p)) = bundled(db, id)
@@ -110,15 +134,18 @@ pub(super) fn init(db: &Connection) -> Result<()> {
     Ok(())
 }
 fn migrate_builtin(db: &Connection, id: &str, hash: &str, bytes: &[u8]) -> Result<()> {
+    let table = package_table(db, id)?;
     // Older builds used one global seed flag for Artifacts. Each additional plugin is independent.
     db.execute(
-        "INSERT OR IGNORE INTO packages SELECT ?1,?2,x'',1 FROM release_state
-         WHERE (seeded=0 OR ?1<>?3) AND NOT EXISTS(SELECT 1 FROM builtins WHERE id=?1)",
+        &format!(
+            "INSERT OR IGNORE INTO {table} SELECT ?1,?2,x'',1 FROM release_state
+         WHERE (seeded=0 OR ?1<>?3) AND NOT EXISTS(SELECT 1 FROM builtins WHERE id=?1)"
+        ),
         params![id, bytes, ARTIFACTS],
     )?;
     // A package installed by the independent feed has its own signature.
     db.execute(
-        "UPDATE packages SET package=? WHERE id=? AND length(signature)=0",
+        &format!("UPDATE {table} SET package=? WHERE id=? AND length(signature)=0"),
         params![bytes, id],
     )?;
     db.execute(
@@ -132,6 +159,53 @@ fn migrate_builtin(db: &Connection, id: &str, hash: &str, bytes: &[u8]) -> Resul
     if id == ARTIFACTS {
         db.execute("UPDATE release_state SET seeded=1", [])?;
     }
+    Ok(())
+}
+
+#[test]
+fn rollback_registry_keeps_legacy_packages_and_workspace_choices_separate() -> Result<()> {
+    let mut db = Connection::open_in_memory()?;
+    db.execute_batch(SCHEMA)?;
+    db.execute_batch("CREATE TRIGGER remove_local AFTER DELETE ON packages
+                      BEGIN DELETE FROM local_extensions WHERE id=OLD.id; END;
+                      INSERT INTO packages VALUES ('atlas.tasks',x'01',x'02',0),
+                        ('atlas.projects',x'03',x'',1), ('dev.example',x'04',x'',0);
+                      INSERT INTO local_extensions VALUES ('dev.example','hash','null',x'05','null');")?;
+    let tx = db.transaction()?;
+    init(&tx)?;
+    tx.commit()?;
+    let count = |sql| db.query_row(sql, [], |r| r.get::<_, i64>(0));
+    assert_eq!(count("SELECT count(*) FROM packages")?, 1);
+    assert_eq!(
+        count(
+            "SELECT count(*) FROM packages WHERE id='atlas.tasks' AND enabled=0 AND signature=x'02'"
+        )?,
+        1
+    );
+    assert_eq!(count("SELECT count(*) FROM all_packages")?, 3);
+    assert_eq!(
+        count("SELECT count(*) FROM all_packages WHERE enabled=1 AND id='atlas.projects'")?,
+        1
+    );
+    assert_eq!(
+        count("SELECT count(*) FROM local_extensions WHERE prior=x'05'")?,
+        1
+    );
+    disable_all(&db)?;
+    assert_eq!(
+        count("SELECT count(*) FROM all_packages WHERE enabled=1")?,
+        0
+    );
+    migrate_builtin(&db, "atlas.projects", "first", b"first")?;
+    assert_eq!(
+        count("SELECT count(*) FROM workspace_packages WHERE enabled=0")?,
+        2
+    );
+    db.execute("DELETE FROM workspace_packages", [])?;
+    assert!(!local::installed(&db, "dev.example")?);
+    init(&db)?;
+    migrate_builtin(&db, "atlas.projects", "second", b"second")?;
+    assert_eq!(count("SELECT count(*) FROM all_packages")?, 1);
     Ok(())
 }
 
@@ -230,7 +304,9 @@ fn decode(bytes: &[u8], sig: &[u8]) -> Result<Index> {
     for p in &index.packages {
         version(&p.min_app)?;
         version(&p.manifest.version)?;
-        if (p.manifest.id != "atlas.selection" && !builtins().any(|(id, _)| id == p.manifest.id))
+        if is_section(&p.manifest.id)
+            || (p.manifest.id != "atlas.selection"
+                && !builtins().any(|(id, _)| id == p.manifest.id))
             || !matches!(p.channel.as_str(), "stable" | "beta")
             || !ids.insert((&p.manifest.id, &p.channel))
             || !digest(&p.sha256)
@@ -299,7 +375,7 @@ fn purge_downloads(db: &Connection, dir: &Path, id: Option<&str>) -> Result<()> 
         }
     }
     let mut query = db.prepare(
-        "SELECT package FROM packages WHERE ?1 IS NULL OR id=?1
+        "SELECT package FROM all_packages WHERE ?1 IS NULL OR id=?1
          UNION ALL SELECT package FROM previous_packages WHERE ?1 IS NULL OR id=?1",
     )?;
     let mut rows = query.query([id])?;
@@ -341,7 +417,7 @@ fn purge_downloads(db: &Connection, dir: &Path, id: Option<&str>) -> Result<()> 
 pub(super) fn remove(db: &Connection, dir: &Path, id: Option<&str>, erase: bool) -> Result<Value> {
     if let Some(id) = id
         && !db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM packages WHERE id=?)",
+            "SELECT EXISTS(SELECT 1 FROM all_packages WHERE id=?)",
             [id],
             |r| r.get::<_, bool>(0),
         )?
@@ -350,6 +426,10 @@ pub(super) fn remove(db: &Connection, dir: &Path, id: Option<&str>, erase: bool)
     }
     purge_downloads(db, dir, id)?;
     db.execute("DELETE FROM packages WHERE ?1 IS NULL OR id=?1", [id])?;
+    db.execute(
+        "DELETE FROM workspace_packages WHERE ?1 IS NULL OR id=?1",
+        [id],
+    )?;
     db.execute(
         "DELETE FROM previous_packages WHERE ?1 IS NULL OR id=?1",
         [id],
@@ -379,7 +459,7 @@ pub(super) fn refresh(db: &Connection, dir: &Path) -> Result<Value> {
         params![index.sequence, bytes, sig, now()?],
     )?;
     let mut stopped = Vec::new();
-    let mut query = db.prepare("SELECT id,package FROM packages")?;
+    let mut query = db.prepare("SELECT id,package FROM all_packages")?;
     for row in query.query_map([], |r| {
         Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
     })? {
@@ -391,6 +471,7 @@ pub(super) fn refresh(db: &Connection, dir: &Path) -> Result<Value> {
     for id in &stopped {
         if restore(db, id, false).is_err() {
             db.execute("DELETE FROM packages WHERE id=?", [id])?;
+            db.execute("DELETE FROM workspace_packages WHERE id=?", [id])?;
             db.execute("DELETE FROM previous_packages WHERE id=?", [id])?;
         }
     }
@@ -437,6 +518,9 @@ pub(super) fn summary(db: &Connection, items: &Catalog) -> Result<Value> {
     let invalid = cached.is_err();
     if let Ok(Some(index)) = cached {
         for r in candidates(db, index, channel)? {
+            if local::installed(db, &r.manifest.id)? {
+                continue;
+            }
             let installed = items.get(&r.manifest.id).filter(|p| p.installed);
             if let Some(p) = installed
                 && version(&p.manifest.version)? >= version(&r.manifest.version)?
@@ -498,11 +582,11 @@ pub(super) fn check(db: &Connection, dir: &Path, hash: &str) -> Result<Value> {
     let p = download(db, dir, hash)?;
     Ok(serde_json::from_slice(&p.bytes)?)
 }
-fn validate_set(db: &Connection, sandbox: bool, ids: &[String]) -> Result<()> {
+pub(super) fn validate_set(db: &Connection, sandbox: bool, ids: &[String]) -> Result<()> {
     let mut all = Catalog::new();
     let mut bytes = 0;
     for entry in db
-        .prepare("SELECT id,package,signature,enabled FROM packages")?
+        .prepare("SELECT id,package,signature,enabled FROM all_packages")?
         .query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -552,6 +636,9 @@ pub(super) fn apply(
         return Err("Включение плагинов не подтверждено".into());
     }
     for (id, hash) in approved {
+        if local::installed(db, id)? {
+            return Err("Сначала удалите локальную версию плагина".into());
+        }
         let p = download(db, dir, hash)?;
         if p.manifest.id != *id {
             return Err("Подмена ID".into());
@@ -600,8 +687,9 @@ fn restore(db: &Connection, id: &str, sandbox: bool) -> Result<()> {
     if p.manifest.id != id {
         return Err("Неверная резервная копия".into());
     }
+    let table = package_table(db, id)?;
     if db.execute(
-        "UPDATE packages SET package=?,signature=? WHERE id=?",
+        &format!("UPDATE {table} SET package=?,signature=? WHERE id=?"),
         params![p.bytes, p.signature, id],
     )? != 1
     {

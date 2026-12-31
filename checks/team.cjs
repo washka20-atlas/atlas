@@ -6,7 +6,7 @@ const {randomUUID}=require('node:crypto');
 const path=require('node:path');
 const os=require('node:os');
 const {client,services}=require('./clients.cjs');
-const pw=require(process.env.ATLAS_PLAYWRIGHT||'playwright');
+const pw=require('./browser.cjs');
 const engine=process.env.ATLAS_ENGINE||'chromium';
 const {waitForRoom}=require('./journey.cjs');
 

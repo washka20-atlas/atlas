@@ -223,7 +223,7 @@
   }
   let renderedMode='';
   function fingerprint(row){
-    return JSON.stringify([row.metaId||row.id,row.title,row.savedTitle,row.time,row.rev,row.draftRev,row.count,row.trashed,row.ticket,available(row),
+    return JSON.stringify([row.metaId||row.id,row.title,row.savedTitle,row.time,row.rev,row.draftRev,row.count,row.trashed,row.ticket,available(row),window.atlasScope?.sectionEnabled('trash'),
       shell.cover(row),shell.privateView,shell.pinned(row),shell.isUnread(row),shell.members(row),shell.identity(row)]);
   }
   const sizing=new ResizeObserver(entries=>{
@@ -330,7 +330,7 @@
           if(row.kind==='artifact'){
             const add=el('button','','Добавить на холст…');add.onclick=()=>{menu.open=false;chooseBoard(row);};panel.append(add);
           }
-          shell.actions(row,menu,panel);panel.append(rename,del);menu.append(trigger,panel);entry.append(menu);
+          shell.actions(row,menu,panel);panel.append(rename);if(window.atlasScope?.sectionEnabled('trash')!==false)panel.append(del);menu.append(trigger,panel);entry.append(menu);
           actions.set(trigger,row.metaId||row.id);
         }
         grid.insertBefore(entry,next);covers.observe(cover);sizing.observe(cover);
@@ -420,18 +420,28 @@
     // Keep this window's return destination even when another window changes its section.
     sessionStorage.setItem(sectionKey,kind);
   }catch{}
-  for(const [id,title] of sections){
-    const b=el('button','',title);b.dataset.filter=id;b.setAttribute('aria-pressed',String(id===kind));
-    if(id==='trash')byId('hub-tools').append(b);
-    else if(['board','artifact'].includes(id))byId('hub-kinds').append(b);
-    else tabs.append(b);
-    b.onclick=()=>{
-      if(window.atlasScope&&(!byId('hub-stream').hidden||kind!==id)){
-        window.atlasScope.push({section:'library',kind:id});
-      }
-      setFilter(id);shell.switchTo('library');filterResults();
-    };
+  function mountFilters(){
+    for(const [id,title] of sections){
+      const existing=hub.querySelector('[data-filter="'+id+'"]');
+      const part=['all','personal','shared'].includes(id)?'folder':id;
+      if(window.atlasScope?.sectionEnabled(part)===false){existing?.remove();continue;}
+      if(existing)continue;
+      const b=el('button','',title);b.dataset.filter=id;b.setAttribute('aria-pressed',String(id===kind));
+      if(id==='trash')byId('hub-tools').append(b);
+      else if(id==='board')byId('hub-kinds').prepend(b);
+      else if(id==='artifact')byId('hub-kinds').append(b);
+      else tabs.append(b);
+      shell.decorateFilter(b);
+      b.onclick=()=>{
+        if(window.atlasScope&&(!byId('hub-stream').hidden||kind!==id)){
+          window.atlasScope.push({section:'library',kind:id});
+        }
+        setFilter(id);shell.showFilter();filterResults();
+      };
+    }
   }
+  mountFilters();
+  addEventListener('atlas-sections',mountFilters);
   function setFilter(id){
     kind=sections.some(([key])=>key===id)?id:'all';
     try{sessionStorage.setItem(sectionKey,kind);localStorage.setItem(sectionKey,kind);}catch{}
@@ -444,7 +454,7 @@
   byId('libimport').onclick=()=>files.click();
   async function ingest(list){
     const result=await importResult(list);
-    query.value='';tabs.firstElementChild.click();await refresh(true);
+    query.value='';tabs.firstElementChild?.click();await refresh(true);
     tell(result);
   }
   window.atlasImportIntoLibrary=ingest;
@@ -503,6 +513,7 @@
   cancel.onclick=()=>prompt.close();prompt.onclose=()=>{removal=null;};
   prompt.oncancel=e=>{if(busy&&removal)e.preventDefault();};
   confirm.onclick=guarded(async()=>{
+    if(window.atlasScope?.sectionEnabled('trash')===false){prompt.close();return;}
     if(!removal){prompt.close('stop');return;}
     if(busy)return;
     const {targets,bulk}=removal;busy=true;confirm.disabled=cancel.disabled=true;
@@ -597,6 +608,6 @@
   window.addEventListener('atlas-page-paused',e=>{if(e.detail){++refreshId;pauseCovers();}});
   document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!window.atlasPagePaused)reloadIndex();else if(window.atlasHost)pauseCovers();});
   shell.start({href,refresh,setFilter,render:filterResults,cover:showCover,readScreens,byKey:()=>rows,query,driver,available,
-    reset:()=>{query.value='';tabs.firstElementChild.click();},openForm,offerUndo,focusActions});
+    reset:()=>{query.value='';window.atlasScope?window.atlasScope.section('home'):tabs.firstElementChild.click();},openForm,offerUndo,focusActions});
   await refresh();enterScene();
 })().catch(err=>{report(err);if(new URLSearchParams(location.search).has('item')){const b=el('a','','Вернуться в библиотеку');b.href='library.html';byId('projectname').replaceChildren(b);}});

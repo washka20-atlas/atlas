@@ -1,6 +1,6 @@
 // Pass a disposable host, as in checks/scale.cjs. Run with ATLAS_ENGINE=webkit for WebKit.
 const assert=require('node:assert/strict');
-const pw=require(process.env.ATLAS_PLAYWRIGHT||'playwright');
+const pw=require('./browser.cjs');
 (async()=>{
  const origin=process.argv[2],engine=process.env.ATLAS_ENGINE||'chromium';
  const browser=await pw[engine].launch({headless:true,executablePath:process.env.ATLAS_EXECUTABLE});

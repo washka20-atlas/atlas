@@ -9,7 +9,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 ENGINE = os.environ.get('ATLAS_ENGINE', 'chromium')
-COMMON = ['setup', 'lesson', 'updates', 'tasks', 'journey', 'retention', 'backups', 'thread-mentions', 'diagnostics', 'board-nav', 'live-canvas', 'library-memory', 'model-picker', 'workspace', 'locale', 'hub', 'host-hub', 'preferences', 'invite', 'team', 'conflicts', 'first-use', 'gestures', 'pages', 'page-render', 'notebook', 'motion',
+COMMON = ['setup', 'lesson', 'updates', 'extensions', 'materials', 'missing-plugins', 'tasks', 'journey', 'retention', 'backups', 'thread-mentions', 'diagnostics', 'board-nav', 'live-canvas', 'library-memory', 'model-picker', 'workspace', 'locale', 'hub', 'host-hub', 'preferences', 'invite', 'team', 'conflicts', 'first-use', 'gestures', 'pages', 'page-render', 'notebook', 'motion',
           'screen-removal', 'sample-variant', 'library-home', 'project-flow', 'selective-export', 'service-plugins', 'delivery-status']
 if os.environ.get('ATLAS_CORE_BINARY'):
     COMMON.extend(['library-plugin','hot-services'])
@@ -46,15 +46,25 @@ def run(case, root):
     out.mkdir(exist_ok=True, parents=True)
     env = dict(os.environ, ATLAS_TESTING='1', ATLAS_PYTHON=sys.executable, ATLAS_SHOTS=str(out),
                ATLAS_STATE_DIR=str(root/'state'), ATLAS_CHECK_DIR=str(root))
+    if case in ('project-flow','project-lifecycle','review'):
+        # MCP must see the same installation as the disposable host, never the developer's ~/Applications.
+        home=root/'home'
+        (home/'Applications').mkdir(parents=True)
+        if os.environ.get('ATLAS_CORE_BINARY'):
+            core=Path(os.environ['ATLAS_CORE_BINARY']).resolve(strict=True)
+            bundle=core.parents[2]
+            if bundle.suffix=='.app' and (bundle/'Contents/MacOS/Atlas').is_file():
+                (home/'Applications/Атлас.app').symlink_to(bundle,target_is_directory=True)
+        env.update(HOME=str(home),CFFIXED_USER_HOME=str(home))
     args = []
     with ExitStack() as stack:
-        if case in ('setup', 'lesson', 'updates', 'host-hub', 'motion', 'workbench-shell', 'scale') or case.startswith('project-'):
+        if case in ('setup', 'lesson', 'updates', 'extensions', 'host-hub', 'motion', 'workbench-shell', 'scale') or case.startswith('project-'):
             state = root / 'state'
             origin = stack.enter_context(host(state))
             if case.startswith('project-'):
                 peer = stack.enter_context(host(root / 'second'))
                 args = [origin, peer, out] if case == 'project-edges' else [origin, peer, state, out]
-            elif case in ('setup','lesson','updates','host-hub'):
+            elif case in ('setup','lesson','updates','extensions','host-hub'):
                 args = [origin + '/library.html']
             elif case == 'motion':
                 args = [origin]
@@ -76,6 +86,9 @@ def run(case, root):
 
 
 if __name__ == '__main__':
+    guard = subprocess.run(['node', ROOT / 'checks/browser.cjs'])
+    if guard.returncode:
+        sys.exit(guard.returncode)
     failed = []
     cases = sys.argv[1:] or (COMMON + (CHROMIUM if ENGINE == 'chromium' else []))
     subprocess.run([sys.executable, '-B', ROOT / 'catalog.py'], check=True)

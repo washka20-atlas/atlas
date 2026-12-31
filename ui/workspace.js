@@ -36,15 +36,28 @@ window.createAtlasWorkspace=function(ui){
   const choices=el('nav');
   choices.setAttribute('aria-label','Рабочее пространство');
   const links=new Map();
-  for(const [id,label] of scope.sections){
-    const symbols={folder:'folder-open',inbox:'inbox',chat:'messages-square',work:'rows-2',screens:'panel-top'};
-    const b=button(label,()=>{menu.open=false;return scope.section(id==='folder'?'home':id);});
-    b.prepend(icon(symbols[id]));choices.append(b);links.set(id,b);
+  function mountSections(){
+    for(const [id,label] of scope.sections){
+      if(!scope.sectionEnabled(id)){links.get(id)?.remove();links.delete(id);continue;}
+      if(links.has(id))continue;
+      const symbols={folder:'folder-open',inbox:'inbox',chat:'messages-square',work:'rows-2',screens:'panel-top'};
+      const b=button(label,()=>{menu.open=false;return scope.section(id==='folder'?'home':id);});
+      b.dataset.nav=id;b.prepend(icon(symbols[id]));
+      choices.insertBefore(b,links.get('helpers')||null);links.set(id,b);
+    }
+    window.atlasExtensions?.arrange(choices);
   }
-  for(const [id,label] of [['helpers','Помощники'],['appearance','Настройки']]){
+  mountSections();
+  addEventListener('atlas-sections',mountSections);
+  if(window.atlasExtensions){
+    const arrange=()=>window.atlasExtensions.arrange(choices);
+    addEventListener('atlas-layout',arrange);arrange();
+  }
+  for(const [id,label] of [['helpers','Помощники'],['commands','Команды'],['appearance','Настройки']]){
+    if(id==='commands'&&!window.atlasExtensions)continue;
 
     const b=button(label,()=>{menu.open=false;toggle.focus();return ui.preferences(id);});
-    b.prepend(id==='helpers'?icon('sparkles'):toolIcon('sliders-horizontal'));choices.append(b);links.set(id,b);
+    b.prepend(id==='helpers'?icon('sparkles'):id==='commands'?icon('search'):toolIcon('sliders-horizontal'));choices.append(b);links.set(id,b);
   }
   const sync=button('Обмен данными',()=>{menu.open=false;toggle.focus();return ui.open('status',{id:current()});});
   sync.prepend(icon('users'));sync.hidden=true;
@@ -81,12 +94,19 @@ window.createAtlasWorkspace=function(ui){
   theme.before(versionsButton);
   bar.append(origin,nav,options);header.before(bar);
   const tools=stage.querySelector('.controls');
+  if(window.atlasExtensions){
+    const commands=tool('terminal','Команды выделения',()=>ui.preferences('commands'));
+    const update=()=>{commands.hidden=!window.atlasExtensions.canSelect();};
+    addEventListener('atlas-layout',update);addEventListener('atlas-selection',update);
+    tools.append(commands);update();
+  }
   const pin=tool('message-plus','Добавить комментарий',()=>window.atlasReview.discussPoint());
   pin.id='discussionPin';pin.setAttribute('aria-pressed','false');
   const ask=button('',()=>ui.askSelection(),'ws-ask');
   ask.append(icon('sparkles'),el('span','','Спросить ИИ'));ask.setAttribute('aria-label','Спросить ИИ о выделении');
   const divider=el('i','divider');
   function capabilities(){
+    mountSections();
     for(const [id,b] of links)b.hidden=id==='helpers'?!services.assistants:!scope.sectionEnabled(id);
     sync.hidden=!services.team||!state?.room;
     for(const [key,b] of modeButtons){
@@ -132,6 +152,7 @@ window.createAtlasWorkspace=function(ui){
     document.body.dataset.discussion='';
     page=name;
     document.body.dataset.mode=name;
+    if(window.atlasExtensions)dispatchEvent(new Event('atlas-layout'));
     boards.mode(name);
     for(const key of Object.keys(modes))byIdInNav(key).setAttribute('aria-pressed',String(key===name));
     side.inert=stage.inert=!canvas;

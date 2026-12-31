@@ -42,7 +42,7 @@ window.createAtlasHub = function (hub) {
   const desktop=!!window.atlasHost;
   const services=window.atlasScope?.services||{team:desktop,discussions:desktop,tasks:desktop,assistants:desktop,inbox:desktop,lessons:desktop};
   const summaryEnabled=()=>services.inbox&&prefs.inbox!==false||services.tasks&&prefs.work!==false;
-  const allowedSection=id=>id==='work'?services.tasks:id==='chat'?services.discussions:id==='inbox'?services.inbox:true;
+  const allowedSection=id=>window.atlasScope?.sectionEnabled(id)??!['work','chat','inbox'].includes(id);
   const endpoint='layouts?id=atlas-library-prefs';
   const prefs=load('home-prefs',{}), pinned=new Set(load('pinned',[])),covers=Object.assign(Object.create(null),load('covers',{}));
   let api,last,recent,section='home',active=[],kind='all',team={inbox:[],jobs:[],projects:[],activity:[]};
@@ -140,7 +140,7 @@ window.createAtlasHub = function (hub) {
     return rows;
   }
   function select(rows,filterKind,q){
-    if(!api.driver)return ordered(rows.filter(row=>inScope(row,filterKind)&&matches(row,q)));
+    if(!api.driver||!api.driver.active)return ordered(rows.filter(row=>inScope(row,filterKind)&&matches(row,q)));
     const ids=api.driver.select(rows.map(row=>({id:row.id,title:row.title,kind:row.kind,trashed:row.trashed,
       shared:shared(row),unread:isUnread(row)})),filterKind,q,sort.value);
     const index=new Map(rows.map(row=>[row.id,row]));
@@ -223,8 +223,18 @@ window.createAtlasHub = function (hub) {
     closeRail();
     setSummary(!medium.matches&&prefs.summary!==false);
   }
+  function enabledRoute(page,filter=kind){
+    if(page==='empty')return false;
+    if(page==='library')return allowedSection(['board','artifact','trash'].includes(filter)?filter:'home');
+    return allowedSection(page);
+  }
   function switchTo(page) {
-    if(!allowedSection(page))page='home';
+    if(!enabledRoute(page)){
+      const first=sections.find(([key])=>allowedSection(key))?.[0];
+      const filter=!first&&['board','artifact','trash'].find(allowedSection);
+      page=first==='folder'?'home':first||(filter?'library':'empty');
+      kind=filter||'all';api.setFilter(kind);
+    }
     section=page;
     closeRail();
     try {sessionStorage.setItem('atlas-hub-section',page);}catch{}
@@ -232,11 +242,11 @@ window.createAtlasHub = function (hub) {
       const current=node.dataset.nav===page||(node.dataset.nav==='folder'&&['home','library'].includes(page)&&['all','personal','shared'].includes(kind));
       if(current)node.setAttribute('aria-current','page');else node.removeAttribute('aria-current');
     }
-    const searching=!!api.query.value.trim(),custom=['inbox','work','chat','screens'].includes(page)&&!searching;
+    const searching=!!api.query.value.trim(),custom=page==='empty'||['inbox','work','chat','screens'].includes(page)&&!searching;
     stream.hidden=!custom;catalog.hidden=custom;
     home.querySelector('.hub-actions').hidden=custom||kind==='trash';
-    if(!custom||page==='screens')feed?.hide();
-    home.querySelector('h1').textContent=searching?'Результаты поиска':custom?sections.find(([id])=>id===page)[1]:
+    if(!custom||page==='screens'||page==='empty'){feed?.hide();stream.replaceChildren();}
+    home.querySelector('h1').textContent=page==='empty'?'Рабочее пространство':searching?'Результаты поиска':custom?sections.find(([id])=>id===page)[1]:
       ({trash:'Корзина',board:'Холсты',artifact:'Артефакты'})[kind]||'Проекты';
     hub.classList.toggle('catalog-only',kind==='trash'||searching);
     setSummary(!medium.matches&&prefs.summary!==false);
@@ -261,6 +271,7 @@ window.createAtlasHub = function (hub) {
     api.render();
   }
   function navigate(id,board='') {
+    suspendedSection=null;
     const page=id==='folder'?'home':id;
     if(page!==section||scope!==board||api.query.value||!['all','personal','shared'].includes(kind)){
       window.atlasScope?.push(board?{section:page,scope:board}:{section:page});
@@ -293,6 +304,7 @@ window.createAtlasHub = function (hub) {
       const next=sections.slice(sections.findIndex(s=>s[0]===id)+1).map(s=>nav.querySelector('[data-nav="'+s[0]+'"]')).find(Boolean);
       nav.insertBefore(b,next||null);
     }
+    window.atlasExtensions?.arrange(nav);
   }
   function reconcile(){
     feed?.suspend(window.atlasPagePaused||!services.tasks);
@@ -300,16 +312,21 @@ window.createAtlasHub = function (hub) {
     refreshNavigation();
     for(const node of hub.querySelectorAll('[data-hub-service]'))node.hidden=!services[node.dataset.hubService];
     if(services.lessons&&!firstLoad)initSetup();
-    if(!allowedSection(section)){
-      suspendedSection=capture();
-      switchTo('home');
-    }else if(suspendedSection&&allowedSection(suspendedSection.section)){
+    if(suspendedSection&&enabledRoute(suspendedSection.section,suspendedSection.kind)){
       const saved=suspendedSection;suspendedSection=null;
-      if(section==='home'&&api.query.value===saved.q)restoreRoute(saved);
+      if(api.query.value===saved.q)restoreRoute(saved);
+    }else if(!enabledRoute(section)){
+      if(section!=='empty')suspendedSection??=capture();
+      switchTo(section);
     }
     labelRail();updateProfile();
     setSummary(!medium.matches&&prefs.summary!==false);
     if(api.query.value)api.render();else renderHome();
+  }
+  function decorateFilter(b){
+    if(b.dataset.filter==='board')b.prepend(icon('home'));
+    if(b.dataset.filter==='artifact')b.prepend(toolIcon('scan'));
+    if(b.dataset.filter==='trash')b.prepend(icon('trash'));
   }
   function start(controller) {
     api=controller;
@@ -340,13 +357,14 @@ window.createAtlasHub = function (hub) {
     if(prefs.sort)sort.value=prefs.sort;
     sort.onchange=()=>{applyPrefs({sort:sort.value});api.render();};
     refreshNavigation();
-    for(const b of hub.querySelectorAll('[data-filter]')){
-      if(b.dataset.filter==='board')b.prepend(icon('home'));
-      if(b.dataset.filter==='artifact')b.prepend(toolIcon('scan'));
-      if(b.dataset.filter==='trash')b.prepend(icon('trash'));
-    }
     narrow.addEventListener('change',layout);medium.addEventListener('change',layout);layout();
     if(desktop) {
+      if(window.atlasExtensions){
+        const commands=button('Команды',()=>{closeRail();return teamPage('commands');});
+        commands.prepend(icon('rows'));
+        byId('hub-tools').append(commands);
+        addEventListener('atlas-layout',refreshNavigation);
+      }
       for(const [id,name] of [['helpers','Помощники'],['settings','Настройки']]) {
         const b=button(name,()=>{closeRail();return teamPage(id);});b.prepend(icon(id));byId('hub-tools').append(b);
         if(id==='helpers'){b.dataset.hubService='assistants';b.hidden=!services.assistants;}
@@ -354,6 +372,11 @@ window.createAtlasHub = function (hub) {
       menuButton('Войти по приглашению',()=>teamPage('join'));
       byId('teamJoin').dataset.hubService='team';byId('teamJoin').hidden=!services.team;
       addEventListener('atlas-services-changed',reconcile);
+      addEventListener('atlas-sections',()=>{
+        stopScan();
+        reconcile();
+        if(!window.atlasPagePaused)api.render();
+      });
       addEventListener('atlas-page-paused',reconcile);
       byId('hub-profile').onclick=()=>{closeRail();teamPage('profile');};
     } else byId('hub-profile').hidden=true;
@@ -481,7 +504,7 @@ window.createAtlasHub = function (hub) {
     remember('covers',covers);saveSettings({covers:{...covers}});api.render();api.focusActions(id);
   }
   function renderPins() {
-    if(api.driver)return;
+    if(api.driver||!allowedSection('trash'))return;
     const pins=byId('hub-pins');pins.replaceChildren();
     for(const id of pinned) {
       const row=active.find(r=>key(r)===id);if(!row)continue;
@@ -512,7 +535,7 @@ window.createAtlasHub = function (hub) {
       if(service){row.dataset.hubService=service;row.hidden=!services[service];}
       panel.append(row);
     }
-    add(pinned.has(key(row))?'Открепить':'Закрепить',()=>pin(row));
+    if(allowedSection('trash'))add(pinned.has(key(row))?'Открепить':'Закрепить',()=>pin(row));
     if(row.kind!=='board')return;
     if(window.atlasHost) {
       add('О проекте',()=>teamPage('project',row));
@@ -583,7 +606,8 @@ window.createAtlasHub = function (hub) {
       const detail=command?el:rawNode;
       node.append(label instanceof Node?label:(command?el:rawNode)('strong','',label),detail('small','',context));hits.append(node);
     }
-    const commands=[['/создать','Создать холст',()=>api.openForm(null)],['/импорт','Импорт HTML',()=>byId('libfiles').click()],['/проекты','Все проекты',()=>navigate('folder')]];
+    const commands=[['/создать','Создать холст',()=>api.openForm(null)],['/импорт','Импорт HTML',()=>byId('libfiles').click()]];
+    if(allowedSection('folder'))commands.push(['/проекты','Все проекты',()=>navigate('folder')]);
     if(services.tasks)commands.push(['/задачи','Задачи ИИ',()=>openSection('work')]);
     if(services.team)commands.push(['/войти','Войти по приглашению',()=>teamPage('join')]);
     if(desktop)commands.push(['/настройки','Настройки',()=>teamPage('settings')]);
@@ -612,7 +636,7 @@ window.createAtlasHub = function (hub) {
     }
     if(kind!=='artifact'){
       const matched=new Set(),allowed=new Set(scoped.map(key));
-      for(const job of team.jobs||[]){
+      for(const job of services.tasks?team.jobs||[]:[]){
         if(kind!=='all'&&!allowed.has(job.board))continue;
         const scope=jobScope(job);
         if(![job.title,job.label,job.step,window.atlasLanguage.t(job.step),job.screen,job.id,scope].some(matchesText))continue;
@@ -868,7 +892,10 @@ window.createAtlasHub = function (hub) {
   function renderHome(){
     if(!recent||!api)return;
     if(!stream.hidden){
-      if(section==='screens')stream.replaceChildren(allScreens());
+      if(section==='empty'){
+        stream.replaceChildren(el('p','hub-quiet','Выберите разделы для работы.'),
+          button('Плагины',()=>teamPage('plugins'),'primary'));
+      }else if(section==='screens')stream.replaceChildren(allScreens());
       else feed?.show(section,team,scope,pendingRestore?.feed);
     }
     if(pendingRestore&&(stream.hidden||section==='screens'||team.profile)){
@@ -879,6 +906,7 @@ window.createAtlasHub = function (hub) {
         document.body.scrollTop=Math.max(0,Number(back.top)||0);
       });
     }
+    if(summary.hidden)summary.replaceChildren();
     if(desktop&&!summary.hidden){
       summary.replaceChildren();
       if(services.inbox&&prefs.inbox!==false)summary.append(activity('inbox'));
@@ -890,7 +918,10 @@ window.createAtlasHub = function (hub) {
     }
     const below=!catalog.hidden&&kind!=='trash';
     byId('hub-recent').hidden=!below;
-    if(below||api.driver)recents();
+    hub.querySelector('.hub-pins').hidden=!allowedSection('trash');
+    if(!allowedSection('trash')){
+      if(!api.driver){byId('hub-recent').replaceChildren();byId('hub-pins').replaceChildren();}
+    }else if(below||api.driver?.active)recents();
     const tutorial=byId('hub-training');
     tutorial.hidden=!services.lessons||!setup||!below||kind!=='all'||!!api.query.value.trim();
     if(!tutorial.hidden){
@@ -950,7 +981,8 @@ window.createAtlasHub = function (hub) {
     }
   }
   return {
-    start,populate,switchTo,actions,filter,select,restore,displayMode,decorate,isUnread,
+    start,decorateFilter,populate,actions,filter,select,restore,displayMode,decorate,isUnread,
+    showFilter(){suspendedSection=null;section='library';},
     members,identity,pinned:r=>pinned.has(key(r)),cover:r=>covers[key(r)],
     get privateView(){return !!prefs.privacy;},
     get mode(){return prefs.mode;},

@@ -7,11 +7,12 @@ struct PluginRuntime: Decodable, Equatable {
 }
 
 struct PluginInfo: Decodable {
-    struct Manifest: Decodable {
-        struct Command: Decodable {
+    struct Manifest: Codable {
+        struct Command: Codable {
             let id: String
             let title: String
         }
+        let api, dataVersion: Int
         let id, name, version, panel: String
         let dependencies, permissions: [String]
         let commands: [Command]
@@ -24,6 +25,11 @@ struct PluginInfo: Decodable {
 }
 
 struct PluginCatalog: Decodable {
+    struct Local: Decodable {
+        let descriptor: PluginActions?
+        let canRollback: Bool
+    }
+    var locals: [String: Local]? = nil
     struct Offer: Decodable {
         struct Release: Decodable {
             let manifest: PluginInfo.Manifest
@@ -141,6 +147,7 @@ final class PluginHost {
 @MainActor
 final class PluginPanel: NSWindowController, WKNavigationDelegate, NSWindowDelegate {
     private let host: PluginHost
+    private let bridge: PluginBridge?
     private var web: WKWebView?
     private var pending: WKWebView?
     private let previewDirectory: URL?
@@ -152,14 +159,16 @@ final class PluginPanel: NSWindowController, WKNavigationDelegate, NSWindowDeleg
     private var request: [String: Any] = [:]
     private var selection: (id:String, command:String, target:PluginTarget)?
     var pluginID: String? { selection?.id }
+    var commandID: String? { selection?.command }
     private let status = NSTextField(wrappingLabelWithString: "")
     private(set) var applied: PluginTarget?
     private(set) var failure: String?
     var onClose: (() -> Void)?
     var onApplied: ((PluginInfo?) -> Void)?
 
-    init(host: PluginHost, previewDirectory: URL? = nil) {
+    init(host: PluginHost, previewDirectory: URL? = nil, bridge: PluginBridge? = nil) {
         self.host = host
+        self.bridge = bridge
         self.previewDirectory = previewDirectory
         let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 430, height: 296),
                            styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
@@ -186,6 +195,17 @@ final class PluginPanel: NSWindowController, WKNavigationDelegate, NSWindowDeleg
             dispose()
             status.stringValue = "Плагин выключен. Выделение сохранено в этом окне."
         }
+    }
+
+    func refreshLocal(_ plugin:PluginInfo) {
+        guard let selection, selection.id==plugin.manifest.id else {return}
+        guard plugin.manifest.commands.contains(where:{$0.id==selection.command}) else {
+            dispose()
+            status.stringValue="В новой версии этой команды нет."
+            return
+        }
+        window?.title=plugin.manifest.name
+        prepare()
     }
 
     func present(_ plugin: PluginInfo, command: String, target: PluginTarget, focus:Bool = true) {
@@ -253,6 +273,7 @@ final class PluginPanel: NSWindowController, WKNavigationDelegate, NSWindowDeleg
                     }
                     request["preview"] = hash
                 }
+                request["hash"] = payload.removeValue(forKey:"hash")
                 prepared = payload
                 let config = WKWebViewConfiguration()
                 config.websiteDataStore = .nonPersistent()
@@ -265,11 +286,9 @@ final class PluginPanel: NSWindowController, WKNavigationDelegate, NSWindowDeleg
                 guard let box = window?.contentView else { return }
                 view.frame = NSRect(x: 0, y: 72, width: box.bounds.width, height: box.bounds.height-72)
                 view.autoresizingMask = [.width,.height]
-                if preview {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
-                        guard let self, self.generation == token, self.pending != nil else { return }
-                        self.fail(PluginFailure(message: "Панель не ответила вовремя."))
-                    }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+                    guard let self, self.generation == token, self.pending != nil else { return }
+                    self.fail(PluginFailure(message: "Панель не ответила вовремя."))
                 }
                 view.loadHTMLString("""
                 <!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy"
@@ -328,6 +347,10 @@ final class PluginPanel: NSWindowController, WKNavigationDelegate, NSWindowDeleg
                     self.applied = PluginTarget(fields)
                     self.status.stringValue = "Только чтение выделения · Ревизия \(self.applied?.revision ?? 0)"
                     self.onApplied?(updated)
+                    if let bridge = self.bridge, let id = self.pluginID, self.applied == bridge.target {
+                        try await bridge.connect(view, id: id, hash:fields["hash"] as? String)
+                        guard self.web === view, self.generation == token else { return }
+                    }
                     if self.previewDirectory != nil && updated == nil {
                         self.watch()
                         self.prepare(preview: true)
@@ -357,6 +380,7 @@ final class PluginPanel: NSWindowController, WKNavigationDelegate, NSWindowDeleg
     }
 
     private func unload(_ view: WKWebView?) {
+        if let view { bridge?.disconnect(view) }
         view?.navigationDelegate = nil
         view?.callAsyncJavaScript("window.atlasDispose?.()", arguments: [:], in: nil, in: .defaultClient, completionHandler: nil)
         view?.stopLoading()

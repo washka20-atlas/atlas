@@ -120,8 +120,8 @@ if CommandLine.arguments[1] == "--restart" {
                     "-module-cache-path", os.environ.get("CLANG_MODULE_CACHE_PATH", scratch / "modules"),
                     "-F", frameworks, "-framework", "Sparkle", "-Xlinker", "-rpath", "-Xlinker", frameworks,
                     main, ROOT / "macOS/Updates.swift", ROOT / "macOS/Recovery.swift", ROOT / "macOS/Components.swift",
-                    ROOT / "macOS/Plugins.swift", ROOT / "macOS/PluginManager.swift",
-                    ROOT / "macOS/Artifacts.swift", ROOT / "macOS/PluginUpdates.swift",
+                    ROOT / "macOS/Plugins.swift", ROOT / "macOS/PluginManager.swift", ROOT / "macOS/PluginBridge.swift",
+                    ROOT / "macOS/Artifacts.swift", ROOT / "macOS/PluginUpdates.swift", ROOT / "macOS/WorkspacePlugins.swift",
                     *([] if launch else [Path(__file__).with_suffix(".swift")]), "-o", binary],
                    check=True, timeout=150)
     subprocess.run(["codesign", "--sign", "-", "--timestamp=none", bundle], check=True, timeout=30)

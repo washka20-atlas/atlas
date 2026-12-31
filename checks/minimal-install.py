@@ -11,6 +11,7 @@ import runpy
 import shutil
 import sqlite3
 import subprocess
+import tarfile
 import tempfile
 
 smoke = import_module('services-smoke')
@@ -53,6 +54,8 @@ def check_bundle(profile, app):
     for path in (contents / 'Resources').rglob('*'):
         require(path.suffix not in {'.html', '.js', '.py', '.pyc', '.so', '.zip'}, f'Workspace payload: {path.name}')
     version = plistlib.loads((contents / 'Info.plist').read_bytes())['CFBundleShortVersionString']
+    home = os.fsencode(str(Path.home()) + '/')
+    require(home not in (contents/'MacOS/atlas-core').read_bytes(), 'Local build path in core')
     manifest = json.loads((contents / 'Resources/Components.json').read_bytes())
     require(set(manifest) == {'desktop', 'team'}, 'Incomplete component manifest')
     for kind, entry in manifest.items():
@@ -62,6 +65,11 @@ def check_bundle(profile, app):
         path = app.parent / name
         require(not path.is_symlink() and path.is_file() and path.stat().st_size == entry['size']
                 and sha256(path.read_bytes()).hexdigest() == entry['sha256'], f'Bad archive: {name}')
+        with tarfile.open(path, 'r:gz') as archive:
+            for entry in archive:
+                require(not any((entry.uid,entry.gid,entry.uname,entry.gname)), 'Local archive owner')
+                if entry.isfile():
+                    require(home not in archive.extractfile(entry).read(), 'Local build path in component')
     return manifest
 
 
@@ -69,7 +77,11 @@ def empty(profile):
     catalog = profile.plugins('catalog')
     require(not catalog['sandbox'] and not catalog['plugins'] and not catalog['errors']
             and not catalog['feed']['rollback'] and not catalog['retained'], 'Unexpected registry entries')
-    require(profile.plugins('runtime') == dict(handlers=dict.fromkeys(smoke.PANELS, False),
+    runtime = profile.plugins('runtime')
+    handlers = set(smoke.PANELS)
+    if 'sections' in runtime['handlers']:
+        handlers.update({'sections','projects','inbox','screens','boards'})
+    require(runtime == dict(handlers=dict.fromkeys(handlers, False),
             services=dict.fromkeys(smoke.SERVICES, False)), 'Unexpected active plugin')
     require(json.loads(core(profile, 'components', 'status')) == [], 'Components are still installed')
 
@@ -88,6 +100,12 @@ def install(profile, app, manifest, kind):
 
 def check_components(profile, app, manifest):
     archive = app.parent / manifest['desktop']['file']
+    old = profile.state / 'Components' / ('desktop-' + 'f'*64)
+    old.parent.mkdir(mode=0o700,exist_ok=True)
+    old.mkdir()
+    (old/'previous').write_bytes(b'old working version')
+    core(profile,'components','prune','desktop')
+    require((old/'previous').is_file(), 'Offline upgrade removed the working component')
     bad = profile.scratch / 'changed.tar.gz'
     shutil.copyfile(archive, bad)
     with bad.open('r+b') as out:
@@ -102,6 +120,8 @@ def check_components(profile, app, manifest):
         core(profile, 'components', 'install', 'desktop', source, denied=True)
     empty(profile)
     desktop = install(profile, app, manifest, 'desktop')
+    core(profile,'components','prune','desktop')
+    require((old/'previous').read_bytes()==b'old working version', 'Upgrade lost its rollback component')
     team = install(profile, app, manifest, 'team')
     require(all(os.access(team / file, os.X_OK) for file in ('atlas-sync', 'atlas-internet')), 'Missing team tools')
     require(json.loads(core(profile, 'components', 'status')) == ['desktop', 'team'], 'Wrong installation set')
@@ -124,10 +144,21 @@ def upgrade(profile):
                 db.execute("INSERT INTO packages VALUES(?,?,x'',?)",
                            (file.stem, data, file.stem not in ('atlas.canvas', 'atlas.tasks')))
     catalog = profile.plugins('catalog')
+    sections = {'atlas.projects','atlas.inbox','atlas.screens','atlas.boards'}
     require(not catalog['errors'] and {p['manifest']['id'] for p in catalog['plugins'] if p['installed']}
-            == {p.stem for p in bundles} - {'atlas.team'}, 'Legacy installation choices changed')
-    require(profile.plugins('handlers') == dict(canvas=False, artifacts=True, library=True),
+            == ({p.stem for p in bundles} - {'atlas.team'}) | sections, 'Legacy installation choices changed')
+    require(profile.plugins('handlers') == dict(canvas=False, artifacts=True, library=True,
+            sections=True,projects=True,inbox=True,screens=True,boards=True),
             'Handler state changed during upgrade')
+    profile.plugins('disable',id='atlas.inbox')
+    profile.plugins('remove',id='atlas.boards')
+    profile.plugins('disable',id='atlas.library')
+    flags=profile.plugins('handlers')
+    require(flags['sections'] and flags['projects'] and flags['screens'] and
+            not (flags['inbox'] or flags['library'] or flags['boards']), 'Section dependencies leaked')
+    profile.enable(['library'])
+    require(not profile.plugins('handlers')['inbox'] and not profile.plugins('handlers')['boards'],
+            'Re-enabling Library reinstated removed sections')
     require(profile.plugins('services') == {s: s not in ('tasks', 'team') for s in smoke.SERVICES},
             'Service state changed during upgrade')
 

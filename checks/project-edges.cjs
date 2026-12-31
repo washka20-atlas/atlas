@@ -1,6 +1,6 @@
 // Isolated two-client and archive edge cases, using the public local host and the browser UI.
 const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=require('node:path');
-const {randomUUID,createHash}=require('node:crypto'),{chromium}=require(process.env.ATLAS_PLAYWRIGHT||'playwright');
+const {randomUUID,createHash}=require('node:crypto'),{chromium}=require('./browser.cjs');
 (async()=>{
  const [origin,peer,out]=process.argv.slice(2);
  async function api(endpoint,body,server=origin,ok=true){

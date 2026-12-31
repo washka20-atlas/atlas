@@ -1,11 +1,12 @@
 import AppKit
+import UniformTypeIdentifiers
 
 private final class PluginListClip: NSClipView {
   override var isFlipped: Bool { true }
 }
 
 @MainActor
-final class PluginManager: NSWindowController, NSSearchFieldDelegate {
+final class PluginManager: NSWindowController, NSSearchFieldDelegate, NSWindowDelegate {
   private let host: PluginHost
   private let state: URL
   private let label: (String, String) -> String
@@ -25,11 +26,19 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
   var recover: () -> Void = {}
   var selectedScreen: (@MainActor () async -> PluginTarget?)?
   private var catalog = PluginCatalog(plugins: [], errors: [], sandbox: false, retained: [])
-  private var panel: PluginPanel?
+  private var panels: [String: PluginPanel] = [:]
+  private var bridge: PluginBridge?
+  private var editors:[String:LocalPluginView]=[:]
+  private var candidate:(String,URL,LocalPlugin,Bool)?
+  private var watching=[String:LocalFolderWatch]()
+  private var localNotice=""
+  var workspaceChanged:()->Void = {}
+  var sdkHost:()->URL? = {Bundle.main.url(forResource:"AtlasPluginHost",withExtension:"js")}
   private(set) var artifacts: ArtifactWindow?
   var openBoard: ((String) -> Void)?
   var createBoard: () -> Void = {}
   var openWorkspace: () -> Void = {}
+  var resumeCanvas: () -> Void = {}
   var openHome: () -> Void = {}
   var flushLibraries: () async throws -> Void = {}
   var flushCommands: ([String]) async throws -> Void = { _ in }
@@ -69,13 +78,30 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
   private let more = NSPopUpButton(frame: .zero, pullsDown: true)
   private var sections: [NSView] = []
   private let welcome = NSView()
+  private let startOptions=NSPopUpButton()
+  private let kitDetail=NSTextField(wrappingLabelWithString:"")
+  private lazy var startKitButton=button(label("Подключить набор","Use this set"),#selector(startKit),id:"atlas.startKit")
+  private struct Starter {
+    let name:String
+    let modules, sections:[String]
+    var moduleIDs:Set<String> { Set(modules.map{"atlas."+$0}) }
+  }
+  private lazy var starters:[Starter]=[
+    Starter(name:label("Командная работа","Team"),modules:["library","canvas","artifacts","discussions","tasks","notifications","team"],sections:["projects","inbox","boards","screens"]),
+    Starter(name:label("Дизайн","Design"),modules:["library","canvas","artifacts"],sections:["projects","boards","screens"]),
+    Starter(name:label("Личное","Personal"),modules:["library","tasks"],sections:["projects"])
+  ]
+  private var chosenKit:Starter? {
+    let index=startOptions.indexOfSelectedItem-1
+    return starters.indices.contains(index) ? starters[index] : nil
+  }
   private var starting = false
   private lazy var boardButton = button(label("Создать доску", "Create board"), #selector(startBoard), id:"atlas.createBoard")
   private lazy var htmlButton = button(label("Открыть HTML…", "Open HTML…"), #selector(startHTML), id:"atlas.openHTML")
   private lazy var retryButton = button(label("Повторить", "Retry"), #selector(checkUpdates), id:"atlas.retry")
   private lazy var undoButton = button(label("Отменить", "Undo"), #selector(undoChange), id:"atlas.undo")
   private var undoSelection: [String: String]?
-  private let boardIDs: Set<String> = ["atlas.library", "atlas.canvas"]
+  private let boardIDs: Set<String> = ["atlas.canvas"]
   private let htmlIDs: Set<String> = ["atlas.artifacts"]
   private let boardDetail = NSTextField(wrappingLabelWithString: "")
   private let htmlDetail = NSTextField(wrappingLabelWithString: "")
@@ -105,6 +131,7 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
       styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false
     )
     super.init(window: win)
+    win.delegate=self
     win.title = label("Плагины Атласа", "Atlas Plugins")
     win.isReleasedWhenClosed = false
     win.minSize = NSSize(width: 710, height: 420)
@@ -194,16 +221,23 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
     let heading = NSTextField(labelWithString: label("Что хотите сделать?", "What would you like to do?"))
     heading.font = .systemFont(ofSize: 26, weight: .semibold)
     let all = button(label("Все плагины", "All plugins"), #selector(showAll), id:"atlas.allPlugins")
-    let stack = NSStackView(views: [heading, boardButton, boardDetail, htmlButton, htmlDetail, all])
+    let local=button(label("Загрузить с диска", "Load from disk"),#selector(addLocalPackage),id:"atlas.local")
+    startOptions.identifier=NSUserInterfaceItemIdentifier("atlas.starter")
+    startOptions.addItems(withTitles:[label("Готовый набор…","Choose a set…")] + starters.map(\.name))
+    startOptions.target=self
+    startOptions.action = #selector(selectKit)
+    let choices=NSStackView(views:[startOptions,all,local])
+    choices.spacing=10
+    let stack = NSStackView(views: [heading, boardButton, boardDetail, htmlButton, htmlDetail, kitDetail, startKitButton, choices])
     stack.orientation = .vertical
     stack.alignment = .centerX
     stack.spacing = 8
     for view in [heading, boardDetail, htmlDetail] { stack.setCustomSpacing(24, after: view) }
-    for control in [boardButton, htmlButton] {
+    for control in [boardButton, htmlButton, startKitButton] {
       control.controlSize = .large
       control.widthAnchor.constraint(equalToConstant: 236).isActive = true
     }
-    for note in [boardDetail, htmlDetail] {
+    for note in [boardDetail, htmlDetail, kitDetail] {
       note.textColor = .secondaryLabelColor
       note.alignment = .center
       note.widthAnchor.constraint(equalToConstant: 520).isActive = true
@@ -218,6 +252,7 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
   }
 
   func showFirstRun() {
+    startOptions.selectItem(at:0)
     filters.selectItem(at: 0)
     search.stringValue = ""
     show(from: nil, firstRun: true)
@@ -248,6 +283,7 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
       if let link {
         guard let plugin = await candidate(link.id),
           plugin.manifest.panel == "selection",
+          permitsPanel(link.id,link.command),
           let command = plugin.manifest.commands.first(where: { $0.id == link.command })
         else {
           throw PluginFailure(
@@ -269,7 +305,7 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
           cancelLink()
           return
         }
-        try openPanel(link.id, command: link.command, target: link.target)
+        try await openPanel(link.id, command: link.command, target: link.target)
       }
     }
   }
@@ -341,8 +377,18 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
     }
     loadedCatalog = true
     defer { render() }
-    if let panel, let id=panel.pluginID, !openingLink {
-      panel.updateAvailability(catalog.plugins.first { $0.manifest.id==id && $0.enabled })
+    watching=watching.filter { catalog.locals?[$0.key] != nil && after[$0.key] != nil }
+    var changedPanels=Set<String>()
+    if let bridge, !bridge.matches(catalog) {
+      changedPanels=try await bridge.refresh(catalog)
+    }
+    for (id, panel) in panels {
+      let plugin = catalog.plugins.first { $0.manifest.id == id && $0.enabled }
+      if let command=panel.commandID,!permitsPanel(id,command) {
+        panel.updateAvailability(nil)
+      } else if let plugin,before[id] != nil,(changedPanels.contains(id) || before[id] != after[id]) {
+        panel.refreshLocal(plugin)
+      } else if !openingLink || plugin == nil { panel.updateAvailability(plugin) }
     }
     artifacts?.canvas = libraryEnabled() && canvasEnabled
     if !artifactsEnabled { await artifacts?.pause() }
@@ -474,12 +520,23 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
   }
 
   private func renderWelcome() {
+    let kit=chosenKit
+    for view in [boardButton,boardDetail,htmlButton,htmlDetail] as [NSView] {view.isHidden=kit != nil}
+    kitDetail.isHidden=kit==nil
+    startKitButton.isHidden=kit==nil
+    if let kit {
+      let releases=offers(for:kit.moduleIDs)
+      startKitButton.isEnabled = !releases.isEmpty
+      let names=releases.map { $0.release.manifest.name }.joined(separator:" · ")
+      let rights=kit.modules.contains("team") ? label("\nСовместный доступ только по приглашению.","\nSharing requires an invitation.") : ""
+      kitDetail.stringValue=names+rights+downloadSize(releases,ids:kit.moduleIDs,total:true)
+    }
     let board = offers(for: boardIDs), html = offers(for: htmlIDs)
     boardButton.isEnabled = !board.isEmpty
     htmlButton.isEnabled = !html.isEmpty
     boardDetail.stringValue = label(
-      "Установим холст и библиотеку со списком ваших документов",
-      "Install Canvas and Library to list your documents")
+      "Скачаем только холст. Библиотеку можно добавить позже",
+      "Download Canvas only. You can add Library later")
       + downloadSize(board, ids: boardIDs, total: true)
     htmlDetail.stringValue = label(
       "Скачаем «Артефакты» для просмотра ваших HTML-файлов",
@@ -491,6 +548,18 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
   }
 
   @objc private func startBoard() { start(boardIDs) }
+  @objc private func selectKit() { renderWelcome() }
+  @objc private func startKit() {
+    guard let kit=chosenKit else {return}
+    let releases=offers(for:kit.moduleIDs)
+    guard !busy,!releases.isEmpty else {return}
+    performAction(retry:#selector(startKit)) { [self] in
+      let selected=Dictionary(uniqueKeysWithValues:releases.map{($0.release.manifest.id,$0.release.sha256)})
+      try await installReleases(releases,enable:[],select:selected,sections:kit.sections)
+      window?.orderOut(nil)
+      openHome()
+    }
+  }
   @objc private func startHTML() { start(htmlIDs) }
 
   private func start(_ ids: Set<String>) {
@@ -500,7 +569,10 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
     htmlButton.isEnabled = false
     performAction(retry: ids == boardIDs ? #selector(startBoard) : #selector(startHTML)) { [self] in
       try await installReleases(releases, enable: Array(ids))
-      if ids == boardIDs { createBoard() }
+      if ids == boardIDs {
+        window?.orderOut(nil)
+        createBoard()
+      }
       else {
         try await presentReader(nil)
         artifacts?.importHTML()
@@ -524,6 +596,7 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
     if !enabledPackages.isEmpty { add(label("Выключить все", "Disable all"), #selector(disableAll)) }
     more.menu?.addItem(.separator())
     add(label("Проверить обновления", "Check for updates"), #selector(checkUpdates))
+    add(label("Загрузить с диска…", "Load from disk…"), #selector(addLocalPackage),"atlas.local")
     add(label("Открыть папку плагинов", "Open plugins folder"), #selector(folder))
     add(label("Обновить список из папки", "Refresh local plugins"), #selector(refresh))
     add(label("Восстановление…", "Recovery…"), #selector(recovery))
@@ -753,6 +826,9 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
   }
 
   private func prepareDisable(_ ids: Set<String>) async throws {
+    if !ids.isDisjoint(with:editors.keys) {
+      throw PluginFailure(message:"Сохраните или отмените правку в открытом редакторе.")
+    }
     if ids.contains("atlas.artifacts") && artifacts?.writing == true {
       throw PluginFailure(message:label("Дождитесь завершения записи артефакта.", "Wait for the artifact to finish saving."))
     }
@@ -799,19 +875,26 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
   }
 
   private func installReleases(_ offers: [PluginCatalog.Offer], enable: [String],
-                               select: [String: String]? = nil) async throws {
+                               select: [String: String]? = nil, sections:[String]=[]) async throws {
     let approved = Dictionary(uniqueKeysWithValues: offers.map {
       ($0.release.manifest.id, $0.release.sha256)
     })
     try await installing(Set((select ?? approved).keys), packages: offers) {
+      var selection=select
+      if !sections.isEmpty {
+        let ids=sections.map{"atlas."+$0}
+        let entries=try await JSONDecoder().decode([PluginInfo].self,from:host.run("plan",["ids":ids]))
+        guard entries.count==ids.count,entries.allSatisfy({$0.manifest.panel=="section"}) else {throw invalidChoice}
+        for item in entries {selection?[item.manifest.id]=item.hash}
+      }
       if !approved.isEmpty {
         if approved["atlas.library"] != nil { try await flushLibraries() }
         var fields: [String: Any] = ["approved": approved]
         if !enable.isEmpty { fields["enable"] = enable }
         _ = try await host.run("update", fields)
       }
-      if let select {
-        _ = try await host.run("enable", ["ids": Array(select.keys), "only": true, "approved": select])
+      if let selection {
+        _ = try await host.run("enable", ["ids": Array(selection.keys), "only": true, "approved": selection])
       }
     }
     try await reload()
@@ -918,7 +1001,7 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
   private func canReplace(_ ids: Set<String>) -> Bool {
     if (ids.contains("atlas.canvas") && canvasCount() > 0)
       || (ids.contains("atlas.artifacts") && artifacts != nil)
-      || (panel?.window?.isVisible == true && panel?.pluginID.map(ids.contains) == true)
+      || panels.contains(where: { ids.contains($0.key) && $0.value.window?.isVisible == true })
     {
       status.stringValue = label(
         "Сохраните изменения и закройте окно этого плагина. Затем повторите действие.",
@@ -999,10 +1082,12 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
       needsCleanup = true
       try await reload()
       status.stringValue = label("Готово. Настройки плагинов сохранены.", "Ready. Your plugin settings were kept.")
-      if enabledPackages["atlas.library"] != nil {
-        setLibrary(true)
+      if catalog.plugins.contains(where: { $0.enabled && ($0.manifest.panel=="section" ||
+            ["atlas.library","atlas.tasks","atlas.discussions"].contains($0.manifest.id)) }) {
+        if !hasWindows() {window?.orderOut(nil); openHome()}
       } else if canvasEnabled {
-        openWorkspace()
+        window?.orderOut(nil)
+        resumeCanvas()
       } else if !activeServices.isEmpty {
         startBackground()
       }
@@ -1130,23 +1215,39 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
   @objc private func invoke(_ sender: NSMenuItem) {
     guard let values = sender.representedObject as? [String], values.count == 2 else { return }
     performAction { [self] in
+      if let plugin=catalog.plugins.first(where:{$0.manifest.id==values[0] && $0.enabled}),
+         catalog.locals?[values[0]] != nil, let window {
+        if let result=try await invokeExtension(plugin,values[1],window:window,selection:{[weak self] in await self?.selectedScreen?()}) {
+          status.stringValue=result
+        }
+        return
+      }
       guard let current = await selectedScreen?() else {
         throw PluginFailure(
           message: label(
             "Сначала выберите экран личного документа.", "Select a personal screen first."))
       }
-      try openPanel(values[0], command: values[1], target: current)
+      try await openPanel(values[0], command: values[1], target: current)
     }
   }
 
-  private func openPanel(_ id: String, command: String, target: PluginTarget) throws {
-    guard let plugin = catalog.plugins.first(where: { $0.manifest.id == id && $0.enabled }) else {
+  private func permitsPanel(_ id:String,_ command:String) -> Bool {
+    guard let descriptor=catalog.locals?[id]?.descriptor else {return true}
+    return descriptor.actions.contains{ $0.command==command && $0.result=="selection" }
+  }
+
+  private func openPanel(_ id: String, command: String, target: PluginTarget) async throws {
+    guard permitsPanel(id,command),let plugin = catalog.plugins.first(where: { $0.manifest.id == id && $0.enabled }) else {
       throw PluginFailure(message: label("Плагин выключен.", "Plugin disabled."))
     }
-    closePanel()
+    if bridge?.target != target {
+      closePanel()
+      bridge = try await PluginBridge.make(host: host, catalog: catalog, state: state, target: target, sdkHost:sdkHost())
+    }
+    if let previous = panels.removeValue(forKey: id) { close(previous) }
     let preview = catalog.sandbox ? state.appendingPathComponent("PluginCatalog", isDirectory: true) : nil
-    let next = PluginPanel(host: host, previewDirectory: preview)
-    panel = next
+    let next = PluginPanel(host: host, previewDirectory: preview, bridge: bridge)
+    panels[id] = next
     next.onApplied = { [weak self] updated in
       guard let self, let index = self.catalog.plugins.firstIndex(where: { $0.manifest.id == id })
       else { return }
@@ -1154,7 +1255,11 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
       self.catalog.plugins[index].hasData = true
       self.render()
     }
-    next.onClose = { [weak self] in self?.restoreFocus() }
+    next.onClose = { [weak self] in
+      self?.panels.removeValue(forKey: id)
+      if self?.panels.isEmpty == true { self?.bridge = nil }
+      self?.restoreFocus()
+    }
     next.present(plugin, command: command, target: target)
   }
 
@@ -1467,10 +1572,399 @@ final class PluginManager: NSWindowController, NSSearchFieldDelegate {
       try await reload()
     }
   }
+  private func close(_ panel: PluginPanel) {
+    panel.onClose = nil
+    panel.dispose()
+    panel.close()
+  }
+
   func closePanel() {
-    panel?.onClose = nil
-    panel?.dispose()
-    panel?.close()
-    panel = nil
+    panels.values.forEach(close)
+    panels.removeAll()
+    bridge = nil
+  }
+
+  func canCloseEditor(in window:NSWindow?=nil) -> Bool {
+    guard let editor=editors.values.first(where:{ window==nil || $0.ownerWindow===window }) else {return true}
+    editor.requestDecision()
+    return false
+  }
+
+  func windowShouldClose(_ sender:NSWindow)->Bool {canCloseEditor(in:sender)}
+
+  func dismissEditors(in window:NSWindow) {
+    for editor in Array(editors.values) where editor.ownerWindow===window {editor.closeEditor()}
+  }
+
+  func windowWillClose(_ notification:Notification) {
+    if let closing=notification.object as? NSWindow {dismissEditors(in:closing)}
+  }
+}
+
+// Only the trusted workspace can reach this API. Paths and approved hashes never come from the page.
+extension PluginManager {
+  private func setting(_ name:String) -> URL { state.appendingPathComponent(name+".json") }
+
+  private func preferences(_ name:String) throws -> [String:Any] {
+    let url = setting(name)
+    guard FileManager.default.fileExists(atPath:url.path) else { return [:] }
+    let info=try url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey])
+    guard info.isSymbolicLink != true,info.isRegularFile == true,(info.fileSize ?? Int.max)<=65536,
+          let fields=try JSONSerialization.jsonObject(with:Data(contentsOf:url)) as? [String:Any] else {
+      throw PluginFailure(message:"Недоступны настройки \(name).")
+    }
+    return fields
+  }
+
+  private func writeSettings(_ fields:[String:Any], _ name:String) throws {
+    let data=try JSONSerialization.data(withJSONObject:fields,options:[.sortedKeys])
+    guard data.count <= 65536 else { throw PluginFailure(message:"Слишком большой набор настроек.") }
+    try data.write(to:setting(name),options:.atomic)
+  }
+
+  private func layout(_ patch:[String:Any]) throws -> [String:Any] {
+    var values=try preferences("workspace-layout")
+    for (name,value) in patch {
+      switch name {
+      case "side": guard ["left","right"].contains(value as? String ?? "") else {throw invalidChoice}
+      case "density": guard ["regular","dense"].contains(value as? String ?? "") else {throw invalidChoice}
+      case "order":
+        guard let keys=value as? [String], keys.count==5,Set(keys)==["folder","inbox","chat","work","screens"] else {throw invalidChoice}
+      case "editors","shortcuts":
+        guard let fields=value as? [String:String],fields.count<=256,fields.allSatisfy({
+          !$0.key.isEmpty && $0.key.utf8.count<=220 && $0.value.utf8.count<=120 &&
+          !["__proto__","constructor","prototype"].contains($0.key)
+        }) else { throw invalidChoice }
+      default: throw invalidChoice
+      }
+      values[name]=value
+    }
+    guard try JSONSerialization.data(withJSONObject:values).count<=65536 else {throw invalidChoice}
+    return values
+  }
+
+  private var invalidChoice:PluginFailure { PluginFailure(message:"Выбор устарел. Обновите список плагинов.") }
+
+  private func snapshot(_ catalog:PluginCatalog) throws -> [String:Any] {
+    let installed=Set(catalog.plugins.map(\.manifest.id))
+    let feed=(catalog.feed?.releases ?? []).filter { $0.compatible && usesDownloads }
+    let packages=catalog.plugins + feed.filter{ !installed.contains($0.release.manifest.id) }.map(package)
+    let rows = packages.map { p -> [String:Any] in
+      let m=p.manifest,id=m.id, local=catalog.locals?[id], descriptor=local?.descriptor
+      let perms=(descriptor?.actions.flatMap(\.permissions) ?? m.permissions) + (descriptor?.grantedNames ?? [])
+      var row:[String:Any]=["id":id,"name":m.name,"panel":m.panel,"version":m.version,
+        "enabled":p.enabled,"installed":p.installed,"local":local != nil,"permissions":Set(perms).sorted(),
+        "trusted":local == nil && !catalog.sandbox && (p.installed || feed.contains{$0.release.manifest.id==id} || m.id.hasPrefix("atlas.")),
+        "canRollback":local?.canRollback ?? (catalog.feed?.rollback.contains(id) == true),
+        "busy":editors[id] != nil || (id=="atlas.artifacts" && artifacts?.writing==true),
+        "cancellable":editors[id]?.saving==false]
+      if let next=feed.first(where:{$0.installed && $0.release.manifest.id==id}) {
+        row["update"]=next.release.manifest.version
+        row["updatePermissions"]=next.release.manifest.permissions
+      }
+      if let editor=descriptor?.editor {row["editor"]=editor}
+      if m.panel=="selection" {
+        row["actions"]=m.commands.map { c -> [String:Any] in
+          let entry=descriptor?.actions.first{$0.command==c.id}
+          return ["command":c.id,"title":c.title,"places":entry?.places ?? ["panel"]]
+        }
+      }
+      return row
+    }
+    return ["plugins":rows,"retained":catalog.retained,"layout":try preferences("workspace-layout"),
+            "presets":starters.map { [$0.name,$0.modules,$0.sections] as [Any] },
+            "mcpMode":try preferences("mcp")["mode"] as? String ?? "on-demand",
+            "historyMiB":try preferences("history")["maxMiB"] as? Int ?? 512,
+            "notice":catalog.errors.first ?? (localNotice.isEmpty ? feedNotice : localNotice)]
+  }
+
+  func workspaceRequest(_ body:[String:Any],window:NSWindow,
+                        selection:@escaping @MainActor () async -> PluginTarget?) async throws -> [String:Any] {
+    guard let action=body["action"] as? String else {throw invalidChoice}
+    if action=="list" { return try await snapshot(host.catalog()) }
+    guard !busy else {throw PluginFailure(message:"Дождитесь завершения операции с плагином.")}
+    busy=true
+    defer {
+      busy=false
+      if !queuedSwitches.isEmpty {change(queuedSwitches.removeFirst())}
+      else if !links.isEmpty {show(from:nil,link:links.removeFirst())}
+      else if !homeLinks.isEmpty {homeLinks.removeFirst()()}
+    }
+    let id=body["id"] as? String ?? ""
+    catalog=try await host.catalog()
+    loadedCatalog=true
+    let current=catalog.plugins.first{$0.manifest.id==id}
+    var extra:[String:Any]=[:]
+    switch action {
+    case "check":
+      checkFeed(manual:true)
+      await feedTask?.value
+    case "history":
+      guard let size=body["maxMiB"] as? Int,(16...16384).contains(size) else {throw invalidChoice}
+      var history=try preferences("history")
+      history["maxMiB"]=size
+      try writeSettings(history,"history")
+    case "mcp":
+      guard let mode=body["mode"] as? String,["always","on-demand","app-only"].contains(mode) else {throw invalidChoice}
+      try writeSettings(["mode":mode],"mcp")
+    case "layout":
+      guard let input=body["layout"] as? [String:Any] else {throw invalidChoice}
+      try writeSettings(layout(input),"workspace-layout")
+    case "choose","reload":
+      var file:URL?
+      if action=="reload",catalog.locals?[id] != nil,let path=try preferences("plugin-sources")[id] as? String {
+        file=URL(fileURLWithPath:path)
+      } else {
+        file=try await LocalPlugin.choose(for:window)
+      }
+      if let chosen=file {
+        let file=try LocalPlugin.source(chosen)
+        let watch=chosen != file || (action=="reload" && watching[id] != nil)
+        let local=try await host.localPreview(file)
+        if action=="reload" && local.manifest.id != id {throw invalidChoice}
+        let token=UUID().uuidString
+        candidate=(token,file,local,watch)
+        if action=="reload",let p=current,p.enabled,sameGrants(p,local) {
+          try await commitLocal(token)
+        } else {
+          extra["preview"]=["token":token,"id":local.manifest.id,"name":local.manifest.name,
+                            "version":local.manifest.version,"permissions":local.permissions] as [String:Any]
+        }
+      }
+    case "install":
+      guard let token=body["token"] as? String else {throw invalidChoice}
+      try await commitLocal(token)
+    case "installMissing":
+      guard let ids=body["ids"] as? [String],!ids.isEmpty,ids.count<=256,Set(ids).count==ids.count,
+            !catalog.sandbox else {throw invalidChoice}
+      let existing=catalog.plugins.filter{ids.contains($0.manifest.id)}
+      guard existing.allSatisfy({$0.installed || catalog.locals?[$0.manifest.id]==nil}) else {throw invalidChoice}
+      let missing=Set(ids).subtracting(existing.map(\.manifest.id))
+      let downloads=offers(for:missing)
+      guard downloads.count==missing.count else {throw invalidChoice}
+      let all=existing+downloads.map(package)
+      guard all.allSatisfy({Set($0.manifest.dependencies).isSubset(of:Set(ids).union(enabledPackages.keys))})
+      else {throw PluginFailure(message:"Сначала подключите зависимости расширений.")}
+      let approved=Dictionary(uniqueKeysWithValues:all.map{($0.manifest.id,$0.hash)})
+      try await installReleases(downloads,enable:[],select:enabledPackages.merging(approved){_,next in next})
+    case "preset":
+      guard let ids=body["ids"] as? [String],ids.count<=256,Set(ids).count==ids.count else {throw invalidChoice}
+      let nextLayout=try (body["layout"] as? [String:Any]).map(layout)
+      let disabled=Set(enabledPackages.keys).subtracting(ids)
+      try await prepareDisable(disabled)
+      if ids.isEmpty {
+        _=try await host.run("disableAll")
+        try await reload()
+      } else {
+        let available=catalog.plugins.filter{ids.contains($0.manifest.id)}
+        let missing=Set(ids).subtracting(available.map(\.manifest.id))
+        let downloads=offers(for:missing)
+        guard downloads.count==missing.count else {throw invalidChoice}
+        let approved=Dictionary(uniqueKeysWithValues:(available+downloads.map(package)).map{($0.manifest.id,$0.hash)})
+        try await installReleases(downloads,enable:[],select:approved)
+      }
+      if let nextLayout {try writeSettings(nextLayout,"workspace-layout")}
+    case "set":
+      guard let p=current,p.installed,let enabled=body["enabled"] as? Bool else {throw invalidChoice}
+      if enabled != p.enabled {
+        if enabled {
+          guard try await enable([id],selected:p) else {throw invalidChoice}
+        } else {
+          let disposition=body["disposition"] as? String
+          if let editor=editors[id] {
+            guard ["finish","cancel"].contains(disposition ?? ""), !editor.saving else {
+              throw PluginFailure(message:"Сохраните или отмените правку в редакторе.")
+            }
+            if disposition=="finish" {try await editor.save()}
+            editor.closeEditor()
+          }
+          if id=="atlas.artifacts" && disposition=="finish" {
+            while artifacts?.writing==true {try await Task.sleep(nanoseconds:100_000_000)}
+          }
+          try await prepareDisable([id])
+          _=try await host.run("disable",["id":id])
+          pendingChanges.insert(id)
+          try await reload()
+        }
+      }
+    case "erase":
+      guard catalog.retained.contains(id),current?.installed != true else {throw invalidChoice}
+      _=try await host.run("erase",["id":id,"confirm":id])
+      try await reload()
+    case "remove":
+      guard current?.installed==true,canRemove(id) else {throw PluginFailure(message:status.stringValue)}
+      try await removePackages(id,erase:false)
+      var paths=try preferences("plugin-sources")
+      if paths.removeValue(forKey:id) != nil {try writeSettings(paths,"plugin-sources")}
+    case "update":
+      if let offer=catalog.feed?.releases.first(where:{$0.compatible && $0.release.manifest.id==id}) {
+        if offer.installed {try await prepareDisable([id])}
+        try await installReleases([offer],enable:offer.installed ? [] : [id])
+      } else if let p=current,!p.installed {
+        let plan=try await JSONDecoder().decode([PluginInfo].self,from:host.run("plan",["ids":[id]]))
+        guard plan.count==1,plan.first?.hash==p.hash else {throw invalidChoice}
+        _=try await host.run("enable",["ids":[id],"approved":[id:p.hash]] as [String:Any])
+        try await reload()
+      } else {throw invalidChoice}
+    case "rollback":
+      guard current?.installed==true else {throw invalidChoice}
+      try await prepareDisable([id])
+      _=try await host.run("rollback",["id":id])
+      watching.removeValue(forKey:id)
+      try await reload()
+    case "run":
+      guard let plugin=current,plugin.enabled,let command=body["command"] as? String,
+            plugin.manifest.commands.contains(where:{$0.id==command}) else {throw invalidChoice}
+      if let result=try await invokeExtension(plugin,command,window:window,selection:selection) {extra["output"]=result}
+    default: throw invalidChoice
+    }
+    if action != "run" && action != "choose" {workspaceChanged()}
+    return try snapshot(catalog).merging(extra){_,value in value}
+  }
+}
+
+extension PluginManager {
+  private func sameGrants(_ current:PluginInfo,_ local:LocalPlugin) -> Bool {
+    guard let settings=catalog.locals?[current.manifest.id],
+          current.manifest.name==local.manifest.name,
+          current.manifest.dependencies==local.manifest.dependencies, current.manifest.id==local.manifest.id,
+          current.manifest.commands.map(\.id)==local.manifest.commands.map(\.id),
+          current.manifest.permissions==local.manifest.permissions else {return false}
+    if let approved=settings.descriptor,let next=local.descriptor {return approved.matchesPermissions(next)}
+    return settings.descriptor==nil && local.descriptor==nil
+  }
+
+  private func commitLocal(_ token:String) async throws {
+    guard let (pending,url,plugin,watch)=candidate,token==pending else {throw invalidChoice}
+    candidate=nil
+    try await installLocal(plugin,from:url,watch:watch)
+  }
+
+  func installLocal(_ plugin:LocalPlugin,from url:URL,watch:Bool) async throws {
+    guard let approval=plugin.approval else {throw invalidChoice}
+    let id=plugin.manifest.id
+    guard editors[id]==nil else {throw PluginFailure(message:"Сначала сохраните и закройте редактор.")}
+    try await LocalPluginView(plugin).probe()
+    _=try await host.run("localInstall",["path":url.path,"approval":approval])
+    var known=try preferences("plugin-sources")
+    known[id]=url.path
+    try writeSettings(known,"plugin-sources")
+    pendingChanges.insert(id)
+    try await reload()
+    localNotice=""
+    watching[id]=watch ? LocalFolderWatch(source:url) { [weak self] in self?.rebuilt(id) } : nil
+  }
+
+  private func rebuilt(_ id:String) {
+    guard let watcher=watching[id] else {return}
+    if busy {watcher.schedule();return}
+    guard editors[id]==nil else {
+      localNotice="Закройте редактор, чтобы применить новую сборку."
+      workspaceChanged()
+      return
+    }
+    busy=true
+    Task { @MainActor in
+      defer {busy=false}
+      do {
+        let local=try await host.localPreview(watcher.source)
+        let latest=try await host.catalog()
+        guard watching[id]===watcher,let p=latest.plugins.first(where:{$0.manifest.id==id && $0.enabled}) else {return}
+        guard sameGrants(p,local),latest.locals?[id]?.descriptor==catalog.locals?[id]?.descriptor else {
+          throw PluginFailure(message:"Состав команд или права изменились. Проверьте пакет вручную.")
+        }
+        guard local.sha256 != p.hash else {return}
+        try await installLocal(local,from:watcher.source,watch:true)
+        localNotice="Обновлён локальный плагин «\(local.manifest.name)»."
+      } catch {
+        localNotice="Проверка обновления «\(id)» не прошла. \(error.localizedDescription)"
+      }
+      status.stringValue=localNotice
+      workspaceChanged()
+    }
+  }
+
+  func editElement(id:String,command:String,window:NSWindow,name:String,text:String,revision:Int64,
+                   attached:@escaping () -> Bool,save:@escaping (String) async throws -> Void) async throws {
+    guard !busy,editors[id]==nil,canCloseEditor(in:window) else {
+      throw PluginFailure(message:"Сначала завершите редактирование открытого файла.")
+    }
+    busy=true
+    defer {busy=false}
+    let current=try await host.catalog()
+    guard let p=current.plugins.first(where:{$0.enabled && $0.manifest.id==id}),
+          current.locals?[id]?.descriptor?.actions.contains(where:{$0.command==command && $0.result=="document"})==true else {
+      throw invalidChoice
+    }
+    let editor=try await LocalPluginView(host.currentExtension(id,p.hash))
+    try await editor.open(name:name,text:text,revision:revision,in:window,validate:{ [host] in
+      _=try await host.currentExtension(id,p.hash)
+      guard attached() else {throw PluginFailure(message:"Сменился документ. Правка не записана.")}
+    },write:save)
+    register(editor,id:id)
+  }
+
+  private func register(_ editor:LocalPluginView,id:String) {
+    editors[id]=editor
+    editor.closed={ [weak self] in
+      self?.editors.removeValue(forKey:id)
+      self?.watching[id]?.schedule()
+      self?.workspaceChanged()
+    }
+    workspaceChanged()
+  }
+
+  private func invokeExtension(_ p:PluginInfo,_ command:String,window:NSWindow,
+                               selection:@escaping @MainActor () async -> PluginTarget?) async throws -> String? {
+    let id=p.manifest.id
+    let entry=catalog.locals?[id]?.descriptor?.actions.first{$0.command==command}
+    if entry?.result=="document" {
+      let plugin=try await host.currentExtension(id,p.hash)
+      guard let ext=plugin.descriptor?.editor?["extension"],editors[id]==nil,canCloseEditor(in:window) else {
+        throw PluginFailure(message:"Сначала завершите редактирование открытого файла.")
+      }
+      let picker=NSOpenPanel()
+      picker.allowedContentTypes=[UTType(filenameExtension:ext) ?? .plainText]
+      picker.allowsMultipleSelection=false
+      picker.message="Открыть файл ."+ext+" · "+p.manifest.name
+      guard await picker.beginSheetModal(for:window) == .OK,let url=picker.url else {return nil}
+      let editor=LocalPluginView(plugin)
+      try await editor.edit(url,in:window) { [host] in _=try await host.currentExtension(id,p.hash) }
+      register(editor,id:id)
+      return nil
+    }
+    guard let target=await selection() else {throw PluginFailure(message:"Выберите экран на личной доске.")}
+    if entry?.result=="text" {
+      let plugin=try await host.currentExtension(id,p.hash)
+      let view=LocalPluginView(plugin)
+      try await view.load()
+      let data=try await host.run("inspect",target.fields)
+      guard let input=try JSONSerialization.jsonObject(with:data) as? [String:Any], await selection()==target else {throw invalidChoice}
+      let text=try await view.execute(command,input)
+      _=try await host.currentExtension(id,p.hash)
+      _=try await host.run("inspect",target.fields)
+      guard await selection()==target else {throw invalidChoice}
+      return text
+    }
+    try await openPanel(id, command:command, target:target)
+    return nil
+  }
+
+  @objc private func addLocalPackage() {
+    guard let window else {return}
+    performAction { [self] in
+      guard let chosen=try await LocalPlugin.choose(for:window) else {return}
+      let url=try LocalPlugin.source(chosen)
+      let local=try await host.localPreview(url)
+      let token=UUID().uuidString
+      candidate=(token,url,local,url != chosen)
+      guard confirm("Подключить локальный плагин?",local.manifest.name+" · "+local.manifest.version+"\n"+local.permissions.joined(separator:", "),"Подключить") else {
+        candidate=nil
+        return
+      }
+      try await commitLocal(token)
+      starting=false
+      render()
+    }
   }
 }

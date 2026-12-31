@@ -6,7 +6,7 @@ const {randomUUID}=require('node:crypto');
 const http=require('node:http');
 const {once}=require('node:events');
 const {services,client}=require('./clients.cjs');
-const pw=require(process.env.ATLAS_PLAYWRIGHT||'playwright');
+const pw=require('./browser.cjs');
 const engine=process.env.ATLAS_ENGINE||'chromium';
 
 async function waitForRoom(site,board,ready){

@@ -6,7 +6,7 @@ const {once}=require('node:events');
 const path=require('node:path');
 const os=require('node:os');
 const {client,configuredLibrary,services}=require('./clients.cjs');
-const pw=require(process.env.ATLAS_PLAYWRIGHT||'playwright');
+const pw=require('./browser.cjs');
 const engine=process.env.ATLAS_ENGINE||'chromium';
 const button=(root,name)=>root.getByRole('button',{name,exact:true});
 // A closed dialog stays in the DOM until the browser delivers its close event.

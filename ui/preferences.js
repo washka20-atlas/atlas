@@ -2,7 +2,9 @@
 
 window.atlasPreferences = (() => {
   const services=window.atlasScope.services;
+  const extensions=window.atlasExtensions;
   const tabs = {
+    ...extensions?.tabs,
     profile: 'Мой профиль', appearance: 'Вид и управление', diagnostics: 'Диагностика',
     ...(typeof window.webkit?.messageHandlers?.atlasUpdates?.postMessage==='function'?{updates:'Обновления'}:{}),
     helpers: 'Мои помощники', model: 'Добавление модели',
@@ -20,12 +22,14 @@ window.atlasPreferences = (() => {
   }
   refreshTitles();
   const sections = [
-    ['Этот Mac',['profile','appearance','notifications','updates','diagnostics']],
+    ['Этот Mac',['profile','appearance','plugins','local','commands','layout','notifications','updates','diagnostics']],
     ['Помощники',['helpers','access','limits']],
     ['Связь',['internet','servers','direct']],
     ['Проект',['devices','decisions','auto','repository']]
   ].filter(([,keys])=>keys.some(key=>tabs[key]));
   const keywords = {
+    plugins:'Наборы, MCP, установка, поделиться', local:'Загрузить с диска, пакет, разработка',
+    layout:'Панели, редактор, плотность',commands:'Поиск, сочетания клавиш, экспорт',
     profile:'Имя в обсуждениях, курсор',
     appearance:'Тема, язык, движение, подписи кадров, колесо мыши, масштаб',
     notifications:'Тихие часы, экспорт, история версий, резервные копии, автокопии, восстановление',
@@ -119,6 +123,22 @@ window.atlasPreferences = (() => {
   const inactive=note('Плагин выключен на этом Mac.');
   inactive.hidden=true;inactive.classList.add('ap-content');inactive.setAttribute('role','status');
   const body=group('ap-pane',top,inactive,form,footer);
+  const shortcuts=new Map(),links=group('ap-shortcuts');
+  if(extensions){
+    dialog.classList.add('ap-workspace');
+    const bar=group('ap-bar',node('b','','Атлас'),node('span','','Настройки'),heading,close);
+    close.textContent=document.body.classList.contains('library')||new URLSearchParams(location.search).has('library')?'← К проектам':'← К холсту';
+    for(const [key,label] of [['profile','Общие'],['appearance','Оформление'],['plugins','Плагины'],['internet','Связь'],
+        ['updates','Обновления'],['notifications','Данные и права']]){
+      if(!tabs[key])continue;
+      const link=button(label,()=>navigate(key));
+      shortcuts.set(key,link);links.append(link);
+    }
+    top.prepend(node('strong','ap-name','Настройки'));
+    heading.className='ap-path-heading';
+    top.append(links);
+    dialog.prepend(bar);
+  }
   const railButtons=new Map();
   let tab, board, context, data, modelId, editing, busy=false, dirty=false, focusTarget;
   let cancelQuestion=null;
@@ -136,7 +156,7 @@ window.atlasPreferences = (() => {
   const boardName=()=>project()?window.atlasScope.label(project()):t('Текущий проект');
   const refresh=()=>window.dispatchEvent(new Event('atlas-dashboard-refresh'));
   async function execute(job) {
-    if(busy||window.atlasPagePaused)return;
+    if(busy||window.atlasPagePaused&&!extensions)return;
     try {
       const result=job();
       if(!result?.then)return;
@@ -144,11 +164,11 @@ window.atlasPreferences = (() => {
       busy=true;dialog.setAttribute('aria-busy','true');
       const focus=document.activeElement;
       if(focus?.matches('button'))focus.disabled=true;
-      form.inert=true;rail.inert=true;actions.inert=true;compact.disabled=true;
+      form.inert=rail.inert=links.inert=true;actions.inert=true;compact.disabled=true;
       try{await result;}
       finally{
         busy=false;dialog.removeAttribute('aria-busy');
-        form.inert=false;rail.inert=false;actions.inert=false;compact.disabled=false;
+        form.inert=rail.inert=links.inert=false;actions.inert=false;compact.disabled=false;
         if(focus?.matches('button'))focus.disabled=false;
         if(dialog.open){
           if(focusTarget?.isConnected)focusTarget.focus();
@@ -163,14 +183,14 @@ window.atlasPreferences = (() => {
     const previous=document.activeElement;
     const dismiss=()=>{
       cancelQuestion=null;feedback.hidden=true;feedback.replaceChildren();
-      form.inert=false;rail.inert=false;actions.hidden=false;compact.disabled=false;
+      form.inert=rail.inert=links.inert=false;actions.hidden=false;compact.disabled=false;
       if(previous?.isConnected)previous.focus();
     };
     const cancel=button('Отмена',dismiss),copy=message instanceof Node?message:node('p','',message);
     copy.id='ap-confirmation';cancel.setAttribute('aria-describedby',copy.id);
     feedback.replaceChildren(copy,cancel,button(label,()=>{dismiss();return job();},cls));
     cancelQuestion=dismiss;feedback.hidden=false;
-    form.inert=true;rail.inert=true;actions.hidden=true;compact.disabled=true;cancel.focus();
+    form.inert=rail.inert=links.inert=true;actions.hidden=true;compact.disabled=true;cancel.focus();
   }
   function leave(job) {
     if(cancelQuestion){cancelQuestion();return;}
@@ -179,7 +199,7 @@ window.atlasPreferences = (() => {
   }
   function navigate(next, model=null) {
     if(!enabled(next))return;
-    return leave(()=>{editing=model;tab=next;render();heading.focus({preventScroll:true});});
+    return leave(()=>{editing=model;tab=next;heading.focus({preventScroll:true});return display();});
   }
   function toTeam(action){
     if(!window.atlasCollab)throw Error('Совместная работа сейчас недоступна.');
@@ -288,7 +308,7 @@ window.atlasPreferences = (() => {
     pageEvents.abort();form.onsubmit=null;form.replaceChildren();actions.replaceChildren();feedback.replaceChildren();
     data=context=editing=cancelQuestion=focusTarget=null;
     search.value=board=modelId='';dirty=false;show();
-    feedback.hidden=true;actions.hidden=false;form.inert=rail.inert=compact.disabled=false;
+    feedback.hidden=true;actions.hidden=false;form.inert=rail.inert=links.inert=compact.disabled=false;
   };
   async function load(message='') {
     show('Загружаем настройки…');
@@ -379,6 +399,10 @@ window.atlasPreferences = (() => {
   }
   function updateControls(){
     const available=enabled(tab);
+    for(const [key,link] of shortcuts){
+      link.hidden=!enabled(key);
+      link.setAttribute('aria-current',key===tab?'page':'false');
+    }
     inactive.hidden=available;
     form.hidden=footer.hidden=!available;
     if(!available&&cancelQuestion)cancelQuestion();
@@ -408,6 +432,10 @@ window.atlasPreferences = (() => {
     for(const element of nodes)element.dataset.settingService=key;
     return nodes;
   }
+  function display(){
+    if(!data&&tab!=='diagnostics'&&tab!=='updates'&&!extensions?.tabs[tab])return load();
+    render();
+  }
   function render(){
     pageEvents.abort();pageEvents=new AbortController();
     search.value='';filterSections();updateControls();
@@ -417,6 +445,13 @@ window.atlasPreferences = (() => {
     railButtons.get(activeTab())?.scrollIntoView({block:'nearest'});
     heading.textContent=tab==='model'&&editing?'Настроить помощника':tabs[tab];
     form.replaceChildren();actions.replaceChildren();form.onsubmit=null;form.scrollTop=0;show();dirty=false;
+    if(tab==='updates')window.atlasUpdates.preferences(form,actions,pageEvents.signal,()=>navigate('plugins'));
+    if(extensions&&(extensions.tabs[tab]||tab==='updates')){
+      extensions.render({tab,form,node,row,group,button,choice,input,toggle,title,note,field,primary,literal,question,execute,
+        show,navigate,signal:pageEvents.signal,focus:target=>{focusTarget=target;}});
+      return;
+    }
+    if(tab==='updates')return;
     if(!data&&tab!=='diagnostics'){actions.append(primary('Повторить',()=>load()));return;}
     if(projectTabs.has(tab)&&!selectProject()){
       if(tab==='auto'&&!board&&data.projects?.length)auto();
@@ -427,20 +462,21 @@ window.atlasPreferences = (() => {
       form.append(note(data.room.role==='viewer'?'Для изменения настроек нужен доступ редактора. Обратитесь к владельцу проекта.':'Сначала проверьте доступ к проекту в разделе «Приглашение и устройства».'));
       if(services.team)actions.append(button('Приглашение и устройства',()=>navigate('devices')));return;
     }
-    const updates=()=>window.atlasUpdates.preferences(form,actions,pageEvents.signal);
-    const screens={profile,appearance,updates,diagnostics:()=>diagnosticView('journal'),
+    const screens={profile,appearance,diagnostics:()=>diagnosticView('journal'),
       helpers,model:modelForm,access:policy,limits:policy,notifications,internet,servers,direct,devices,decisions,auto,repository};
     screens[tab]();updateControls();
   }
   function open(section='profile',id='',details={}){
+    if(dialog.open&&(extensions?.tabs[section]||section==='updates'&&tabs.updates))return execute(()=>navigate(section));
     return execute(()=>leave(()=>{
       tab=Object.hasOwn(tabs,section)&&enabled(section)?section:'profile';board=id||'';context=details||{};modelId='';editing=null;
       // Apply current permissions before the first paint, even if settings load slowly.
       filterSections();updateControls();compact.value=activeTab();
       if(!dialog.isConnected)document.body.append(dialog);
       heading.textContent=tabs[tab];
-      if(!dialog.open)dialog.showModal();
+      if(!dialog.open){dispatchEvent(new Event('atlas-settings-open'));dialog.showModal();}
       heading.focus({preventScroll:true});
+      if(tab==='updates'||extensions?.tabs[tab])return display();
       return load();
     }));
   }

@@ -70,7 +70,7 @@ final class AtlasApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
     }
     private var pendingLinks: [URL] = []
     private var pendingProject: String?
-    private var pendingCanvas = false
+    private var pendingCanvas: String?
     private var recentEvents: [String] = []
     private let notificationKey = "AtlasNotificationsEnabled"
     private var notificationService = false
@@ -132,10 +132,10 @@ final class AtlasApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
             startUpdates()
             if !store.info(enabled).isEmpty || (!isTesting && UserDefaults.standard.bool(forKey:RecoveryWindow.manualStart)) {
                 manager.showFirstRun()
-            } else if enabled.contains("atlas.library") {
+            } else if !enabled.isDisjoint(with:["atlas.library","atlas.inbox","atlas.projects","atlas.boards","atlas.screens","atlas.tasks","atlas.discussions"]) {
                 launchLibrary()
             } else if enabled.contains("atlas.canvas") {
-                openWorkspace()
+                openWorkspace(resume:true)
             } else {
                 if catalog.plugins.contains(where:{$0.enabled && $0.manifest.panel=="service"}) { startBackground() }
                 if enabled.contains("atlas.artifacts") { manager.openArtifacts() }
@@ -178,6 +178,7 @@ final class AtlasApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         guard let manager=managerForProfile() else{return}
         let source = NSApp.keyWindow
         if let window = windows.first(where: { $0.window === source }) {
+            if link == nil && window.openPluginSettings() { return }
             manager.selectedScreen = { [weak window] in await window?.selectedScreen() }
         } else if source === recovery?.window {
             manager.selectedScreen = { [weak self] in self?.recovery?.selection }
@@ -194,6 +195,8 @@ final class AtlasApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         switch action {
         case "mount":
             if let manager=managerForProfile() { window.mountPlugin(manager,library:true) }
+        case "enable":
+            managerForProfile()?.enableHome { [weak window] in window?.openPendingCanvas() }
         case "plugins": showPlugins()
         case "openFile": openFile()
         default: break
@@ -203,13 +206,14 @@ final class AtlasApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         MainActor.assumeIsolated { managerForProfile()?.openCanvas() }
     }
 
-    @MainActor private func openWorkspace() {
+    @MainActor private func openWorkspace(resume:Bool=false) {
+        let path=resume ? "/index.html?resume=canvas" : "/index.html?workspace=1"
         guard let origin,libraryStarted else {
-            pendingCanvas=true
+            pendingCanvas=path
             if !libraryStarted {launchLibrary()}
             return
         }
-        openWindow(URL(string:"/index.html?workspace=1",relativeTo:origin)?.absoluteURL)
+        openWindow(URL(string:path,relativeTo:origin)?.absoluteURL)
     }
 
     @MainActor func requestCanvas(_ window:AtlasWindow, enable:Bool) {
@@ -224,12 +228,14 @@ final class AtlasApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
     func openArtifact(_ id:String?){
         MainActor.assumeIsolated {managerForProfile()?.openArtifacts(id)}
     }
-    @MainActor private func managerForProfile() -> PluginManager? {
+    @MainActor fileprivate func managerForProfile() -> PluginManager? {
         guard let state = profileDirectory(), let binaries else { return nil }
         if plugins == nil {
             let manager = PluginManager(binaries:binaries, state:state, label:label)
+            manager.workspaceChanged = { [weak self] in self?.windows.forEach { $0.pluginsChanged() } }
             if let components {
                 manager.usesDownloads=true
+                manager.sdkHost={components.desktop?.appendingPathComponent("Resources/AtlasPluginHost.js")}
                 manager.componentInfo={components.info($0)}
                 manager.downloadBytes={components.missingBytes($0)}
                 manager.hasComponents={components.hasFiles}
@@ -265,6 +271,7 @@ final class AtlasApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
                 try await self.applyPlugins(changed)
             }
             manager.openWorkspace = { [weak self] in self?.openWorkspace() }
+            manager.resumeCanvas = { [weak self] in self?.openWorkspace(resume:true) }
             manager.openHome = { [weak self] in self?.launchLibrary() }
             manager.flushLibraries = { [weak self] in
                 for window in self?.windows ?? [] where window.isLibrary {
@@ -351,7 +358,7 @@ final class AtlasApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
         MainActor.assumeIsolated {plugins?.libraryChanged(false)}
         pendingLinks.removeAll()
         pendingProject = nil
-        pendingCanvas = false
+        pendingCanvas = nil
         pendingCreate = false
         for controller in windows { controller.close() }
         disconnect()
@@ -459,8 +466,9 @@ final class AtlasApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
 
     @objc func newWindow() {
         if libraryStarted {
-            if minimal, let runtime, runtime.handlers["library"] != true {
-                if runtime.handlers["canvas"] == true { MainActor.assumeIsolated {openWorkspace()} }
+            if minimal, let runtime, runtime.handlers["library"] != true, runtime.handlers["sections"] != true,
+                runtime.services["tasks"] != true, runtime.services["discussions"] != true {
+                if runtime.handlers["canvas"] == true { MainActor.assumeIsolated {openWorkspace(resume:windows.isEmpty)} }
                 else {showPlugins()}
             } else {openWindow(nil)}
         } else if minimal {showPlugins()} else { showRecovery() }
@@ -523,7 +531,28 @@ final class AtlasApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
     }
 
     func closed(_ controller: AtlasWindow) {
+        if let window=controller.window { MainActor.assumeIsolated {plugins?.dismissEditors(in:window)} }
         windows.removeAll { $0 === controller }
+    }
+
+    @MainActor func canClose(_ window:NSWindow) -> Bool {plugins?.canCloseEditor(in:window) ?? true}
+
+    func applicationShouldTerminate(_ sender:NSApplication) -> NSApplication.TerminateReply {
+        MainActor.assumeIsolated {
+            guard plugins?.canCloseEditor() != false else {return .terminateCancel}
+            let pending=windows.filter { $0.hasCanvas || $0.isLibrary }
+            guard !pending.isEmpty else {return .terminateNow}
+            Task { @MainActor in
+                for controller in pending {
+                    if !(await controller.finishWrites()) {
+                        sender.reply(toApplicationShouldTerminate:false)
+                        return
+                    }
+                }
+                sender.reply(toApplicationShouldTerminate:true)
+            }
+            return .terminateLater
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -641,9 +670,9 @@ final class AtlasApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
                 }
                 var pages = self.pendingLinks.compactMap { atlasLink($0, origin: url) }
                 self.pendingLinks.removeAll()
-                if self.pendingCanvas, let workspace=URL(string:"/index.html?workspace=1",relativeTo:url)?.absoluteURL {
+                if let path=self.pendingCanvas, let workspace=URL(string:path,relativeTo:url)?.absoluteURL {
                     pages.append(workspace)
-                    self.pendingCanvas=false
+                    self.pendingCanvas=nil
                 }
                 if let project = self.pendingProject, let page = projectPage(project, origin: url) {
                     pages.append(page)
@@ -723,7 +752,7 @@ final class AtlasApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
     }
     func updateAction(_ action: String, from window: AtlasWindow) {
         if action=="plugins" {
-            MainActor.assumeIsolated {managerForProfile()?.showUpdates()}
+            if !window.openPluginSettings() { MainActor.assumeIsolated {managerForProfile()?.showUpdates()} }
             return
         }
         if action == "state" {
@@ -864,7 +893,7 @@ final class AtlasApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
     }
 }
 
-final class AtlasWindow: NSWindowController, NSWindowDelegate, NSToolbarDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
+final class AtlasWindow: NSWindowController, NSWindowDelegate, NSToolbarDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler, WKScriptMessageHandlerWithReply {
     private weak var atlas: AtlasApp?
     private let web: WKWebView
     private var origin: URL?
@@ -897,6 +926,7 @@ final class AtlasWindow: NSWindowController, NSWindowDelegate, NSToolbarDelegate
         web.configuration.userContentController.add(self, name:"atlasLanguage")
         web.configuration.userContentController.add(self, name:"atlasNotification")
         web.configuration.userContentController.add(self, name:"atlasUpdates")
+        web.configuration.userContentController.addScriptMessageHandler(self,contentWorld:.page,name:"atlasPlugins")
         web.configuration.userContentController.add(self, name:"atlasCanvas")
         web.configuration.userContentController.add(self, name:"atlasLibrary")
         if Bundle.main.url(forResource:"atlas.artifacts",withExtension:"atlasplugin") != nil ||
@@ -1027,6 +1057,72 @@ final class AtlasWindow: NSWindowController, NSWindowDelegate, NSToolbarDelegate
               let fields = try? await web.evaluateJavaScript("window.atlasHost?.pluginTarget?.()") as? [String:Any]
         else { return nil }
         return PluginTarget(fields)
+    }
+    @discardableResult func openPluginSettings() -> Bool {
+        guard currentPage?.path == "/index.html" else {return false}
+        web.evaluateJavaScript("!!window.atlasExtensions && window.dispatchEvent(new Event('atlas-plugins-open'))") { [weak self] value, _ in
+            guard let self, value as? Bool != true else {return}
+            MainActor.assumeIsolated {self.atlas?.managerForProfile()?.show(from:self.window)}
+        }
+        return true
+    }
+
+    func pluginsChanged() {
+        guard currentPage?.path == "/index.html" else {return}
+        web.evaluateJavaScript("window.dispatchEvent(new Event('atlas-plugins-changed'))")
+    }
+
+    @MainActor private func editElement(_ body:[String:Any],manager:PluginManager,window:NSWindow,page:URL) async throws {
+        guard let id=body["id"] as? String,let command=body["command"] as? String,
+              let screen=body["screen"] as? String,let target=await selectedScreen(),target.screen==screen,
+              !target.document.hasPrefix("shared-"),
+              let original=try await web.callAsyncJavaScript(
+                "return await window.atlasCanvas.pluginDocument(screen,id)",arguments:["screen":screen,"id":id],
+                in:nil,contentWorld:.page) as? [String:Any],
+              let name=original["name"] as? String,let text=original["text"] as? String,
+              let revision=original["revision"] as? NSNumber,revision.int64Value==target.revision else {
+          throw PluginFailure(message:"Выберите доступный элемент личной доски.")
+        }
+        try await manager.editElement(id:id,command:command,window:window,name:name,text:text,revision:target.revision,
+          attached:{ [weak self] in self?.currentPage==page && self?.window===window },
+          save:{ [weak self] updated in
+            guard let self,await self.selectedScreen()==target,
+                  try await self.web.callAsyncJavaScript(
+                    "return await window.atlasCanvas.savePluginDocument(screen,id,before,updated,revision)",
+                    arguments:["screen":screen,"id":id,"before":text,"updated":updated,"revision":revision],
+                    in:nil,contentWorld:.page) as? Bool==true else {
+              throw PluginFailure(message:"Документ изменился. Исходная правка остаётся в редакторе.")
+            }
+          })
+    }
+
+    func userContentController(_ handler:WKUserContentController,didReceive message:WKScriptMessage,
+                               replyHandler:@escaping(Any?,String?)->Void) {
+        guard message.name=="atlasPlugins", message.world == .page, message.webView === web,
+              message.frameInfo.isMainFrame, message.frameInfo.webView === web,
+              let request=message.frameInfo.request.url, local(request),request.path=="/index.html",
+              let page=currentPage,page.path==request.path,page.query==request.query,
+              let body=message.body as? [String:Any],JSONSerialization.isValidJSONObject(body),
+              let data=try? JSONSerialization.data(withJSONObject:body),data.count<=65536,
+              let window,let manager=atlas?.managerForProfile() else {
+            replyHandler(nil,"Недоступный запрос плагинов.")
+            return
+        }
+        Task { @MainActor [weak self] in
+            do {
+                guard self?.currentPage==page else {throw CancellationError()}
+                if body["action"] as? String=="editElement",let self {
+                    try await self.editElement(body,manager:manager,window:window,page:page)
+                    replyHandler(["opened":true],nil)
+                    return
+                }
+                let result=try await manager.workspaceRequest(body,window:window,selection:{ [weak self] in
+                    guard self?.currentPage==page else {return nil}
+                    return await self?.selectedScreen()
+                })
+                replyHandler(result,nil)
+            } catch { replyHandler(["error":error.localizedDescription],nil) }
+        }
     }
     private var shareablePage: URL? {
         guard let page = currentPage, page.fragment?.hasPrefix("invite=") != true else { return nil }
@@ -1174,6 +1270,28 @@ final class AtlasWindow: NSWindowController, NSWindowDelegate, NSToolbarDelegate
         }
         atlas?.applyIcon(mode)
     }
+    private var closing=false
+    @MainActor func finishWrites() async -> Bool {
+        do {
+            try await flushCanvas()
+            try await flushLibrary()
+            return true
+        } catch {
+            errorPanel(error.localizedDescription)
+            return false
+        }
+    }
+
+    func windowShouldClose(_ sender:NSWindow)->Bool {
+        guard !closing,atlas?.canClose(sender) != false else {return false}
+        guard hasCanvas || isLibrary else {return true}
+        closing=true
+        Task { @MainActor in
+            defer {closing=false}
+            if await finishWrites(),atlas?.canClose(sender) != false { sender.close() }
+        }
+        return false
+    }
     func windowWillClose(_ notification:Notification){
         panelGeneration=UUID()
         web.configuration.userContentController.removeScriptMessageHandler(forName:"atlasLibrary")
@@ -1182,6 +1300,7 @@ final class AtlasWindow: NSWindowController, NSWindowDelegate, NSToolbarDelegate
         web.configuration.userContentController.removeScriptMessageHandler(forName:"atlasLanguage")
         web.configuration.userContentController.removeScriptMessageHandler(forName:"atlasNotification")
         web.configuration.userContentController.removeScriptMessageHandler(forName:"atlasUpdates")
+        web.configuration.userContentController.removeScriptMessageHandler(forName:"atlasPlugins",contentWorld:.page)
         web.configuration.userContentController.removeScriptMessageHandler(forName:"atlasArtifacts")
         web.configuration.userContentController.removeScriptMessageHandler(forName:"atlasIssue")
         observations.removeAll();atlas?.closed(self)

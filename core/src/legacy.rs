@@ -37,6 +37,8 @@ fn validate(input: &[u8]) -> Result<(), Box<dyn Error>> {
     match request.name.as_str() {
         "library_create" if board.is_none() => Ok(()),
         "library_append"
+        | "library_edit"
+        | "library_undo"
         | "library_rename"
         | "library_variant"
         | "create_screen_variant"
@@ -145,7 +147,10 @@ pub(super) fn dispatch(path: &OsStr, command: &[String]) -> Result<bool, Box<dyn
     let Some((op, args)) = command.split_first() else {
         return Ok(false);
     };
-    if op != "legacy-write" && op != "legacy-host" && op != "recover-profile" {
+    if !matches!(
+        op.as_str(),
+        "legacy-write" | "legacy-host" | "recover-profile" | "mcp"
+    ) {
         return Ok(false);
     }
     if !database.is_absolute() || database.file_name() != Some(OsStr::new("library.sqlite3")) {
@@ -153,6 +158,17 @@ pub(super) fn dispatch(path: &OsStr, command: &[String]) -> Result<bool, Box<dyn
     }
     match (op.as_str(), args) {
         ("legacy-write", []) => write(database)?,
+        ("mcp", [workspace]) if Path::new(workspace).is_absolute() && !database.is_symlink() => {
+            return Err(host(database)?
+                .arg("mcp")
+                .arg(workspace)
+                .env(
+                    "ATLAS_STATE_DIR",
+                    database.parent().ok_or("Нет папки профиля")?,
+                )
+                .exec()
+                .into());
+        }
         ("recover-profile", [output]) if Path::new(output).is_absolute() => {
             return Err(host(database)?
                 .arg("recover-profile")

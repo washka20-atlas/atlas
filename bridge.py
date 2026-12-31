@@ -104,7 +104,7 @@ def bundle(root,manifest,rows):
         files[rel.as_posix()]=value
     viewfile=root/'canvas-view.json'
     return {**manifest,'schema':1,'key':str(uuid.uuid4()),'files':files,'screens':[{k:v for k,v in row.items() if k!='targets'} for row in rows],'view':read(viewfile) if viewfile.exists() else {}}
-def pack(package,destination):
+def pack(package,destination,*,before_write=None):
     template=(HERE/'index.html').read_text(encoding='utf-8')
     start=template.index(MARK)+len(MARK)
     end=template.index('</script>', start)
@@ -127,6 +127,7 @@ def pack(package,destination):
         document=document.replace('id="libraryHome" data-library="library.html"',f'id="libraryHome" data-library="{href}"',1)
     else:
         document=re.sub(r'<button id="libraryHome"[^>]*>Библиотека</button>','',document,count=1)
+    if before_write:before_write()
     atomic(destination,document)
     if destination.is_relative_to(HERE/'exports'):
         from catalog import refresh

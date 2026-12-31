@@ -1,6 +1,6 @@
 // Run against an isolated Atlas host; writes a temporary 100-screen library item.
 const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=require('node:path');
-const {chromium}=require(process.env.ATLAS_PLAYWRIGHT||'playwright');
+const {chromium}=require('./browser.cjs');
 const {createHash,randomUUID}=require('node:crypto');
 async function api(origin,endpoint,body){
  const res=await fetch(origin+'/api/'+endpoint,{headers:{'X-Atlas-Client':'1','Content-Type':'application/json'},method:body?'POST':'GET',body:body?JSON.stringify(body):undefined});

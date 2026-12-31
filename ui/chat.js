@@ -350,9 +350,11 @@ window.createTeamChat=function (root,ui) {
     const type=select(task==='code'?{code:'Подготовить изменение кода'}:
       {reply:'Только ответ',variant:'Вариант рядом',inplace:'Изменить на месте'},event?.placement==='inplace'?'inplace':task);
     const singleScreen=a?.id&&(a.ids?.length||1)===1;
+    const savedCopy=singleScreen&&records.get(a.id)?.plugin;
+    if(savedCopy&&task!=='code')type.value='reply';
     for(const option of type.options){
-      if(option.value==='variant')option.disabled=!singleScreen;
-      if(option.value==='inplace')option.disabled=!singleScreen||!state.inplace;
+      if(option.value==='variant')option.disabled=!singleScreen||!!savedCopy;
+      if(option.value==='inplace')option.disabled=!singleScreen||!!savedCopy||!state.inplace;
     }
     const requested=event?.targets?.length?event.targets:event?.model?[event.model]:[];
     const invalid=event?.ambiguous||requested.some(id=>!models.some(m=>m.id===id));
@@ -521,7 +523,8 @@ window.createTeamChat=function (root,ui) {
       }
     }
     if(event?.retryMaterials)view.append(hint('Повторно выберите материалы и проверьте запрос.'));
-    if(singleScreen&&state.room&&!state.inplace)view.append(hint('Для изменения на месте обновите Атлас на обоих Mac и дождитесь подключения.'));
+    if(savedCopy)view.append(hint('Для изменения оригинала нужен его редактор.'));
+    else if(singleScreen&&state.room&&!state.inplace)view.append(hint('Для изменения на месте обновите Атлас на обоих Mac и дождитесь подключения.'));
     if(a)view.append(raw((a.ids?.length?a.ids:[a.id]).map(id=>records.get(id)?.title||a.title||a.label||id).join(' · '),'h3'));
     else view.append(hint('Без экрана'));
     view.append(label('Вопрос или задание',input),row(label('Действие',type),label('Формат',mode)),

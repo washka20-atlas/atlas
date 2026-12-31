@@ -1,7 +1,7 @@
 // Check notebook persistence through the same controls used in Atlas.
 const assert=require('node:assert/strict'),fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path');
 const {spawn}=require('node:child_process'),{once}=require('node:events'),{pathToFileURL}=require('node:url');
-const engines=require(process.env.ATLAS_PLAYWRIGHT||'playwright');
+const engines=require('./browser.cjs');
 (async()=>{
   const root=path.resolve(__dirname,'..'),tmp=await fs.mkdtemp(path.join(os.tmpdir(),'atlas-notebook-')),web=path.join(tmp,'app');
   await fs.mkdir(web);

@@ -8,7 +8,7 @@ const path=require('node:path');
 const os=require('node:os');
 const {client}=require('./clients.cjs');
 const {waitForRoom}=require('./journey.cjs');
-const pw=require(process.env.ATLAS_PLAYWRIGHT||'playwright');
+const pw=require('./browser.cjs');
 const engine=process.env.ATLAS_ENGINE||'chromium';
 const button=(node,name)=>node.getByRole('button',{name,exact:true});
 const off={team:false,discussions:false,tasks:false,assistants:false,notifications:false,backups:false,tools:false,lessons:false,diagnostics:false};

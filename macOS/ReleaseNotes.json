@@ -1,16 +1,14 @@
 {
-  "version": "0.5.3",
-  "build": 23,
+  "version": "0.5.4",
+  "build": 24,
   "en": [
-    "Accept a Cloudflare invitation directly in Atlas. Compare the four words before granting access. Both Macs must stay online to sync.",
-    "The development profile reloads a selection panel in its original window and keeps the working version if a rebuild fails.",
-    "You can report a problem in Settings → Diagnostics even when the log is empty. Review the title and diagnostic summary before opening GitHub.",
-    "Plugin authors can create, preview, build and check a panel with the Atlas SDK."
+    "Manage local plugins and updates in the workspace. Check each package’s permissions before installing it.",
+    "A new plugin can add a command to the selection, edit a text file or expose a background action to MCP.",
+    "When an edit conflicts with a newer version, Atlas stops the write and returns the conflict to the chat."
   ],
   "ru": [
-    "Откройте приглашение Cloudflare в Атласе. Сверьте четыре слова перед выдачей доступа. Для обмена правками оба Mac должны быть в сети.",
-    "В профиле разработчика панель выделения обновляется в том же окне. При ошибке сборки остаётся рабочая версия.",
-    "В настройках диагностики можно сообщить об ошибке даже с пустым журналом. Перед переходом на GitHub вы увидите заголовок и краткую сводку.",
-    "Авторы плагинов могут создать, запустить, собрать и проверить панель с помощью SDK Атласа."
+    "Управляйте плагинами и обновлениями в рабочем окне. При установке с диска можно заранее проверить права пакета.",
+    "Плагин может добавить действие к выделению, открыть текстовый файл или предоставить команду для фоновой работы через MCP.",
+    "Если документ изменился во время правки, Атлас остановит запись и сообщит о конфликте в чате."
   ]
 }

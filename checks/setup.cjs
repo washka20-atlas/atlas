@@ -4,7 +4,7 @@ const http=require('node:http');
 const {once}=require('node:events');
 const path=require('node:path');
 const engine=process.env.ATLAS_ENGINE||'chromium';
-const web=require(process.env.ATLAS_PLAYWRIGHT||'playwright')[engine];
+const web=require('./browser.cjs')[engine];
 
 async function run(){
   const url=process.argv[2];

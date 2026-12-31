@@ -7,7 +7,7 @@ const os=require('node:os');
 const path=require('node:path');
 const {DatabaseSync}=require('node:sqlite');
 const {setTimeout:yieldFor}=require('node:timers/promises');
-const {chromium}=require(process.env.ATLAS_PLAYWRIGHT||'playwright');
+const {chromium}=require('./browser.cjs');
 const {services,client}=require('./clients.cjs');
 
 const mode=process.argv[2];

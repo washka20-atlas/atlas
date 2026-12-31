@@ -1,7 +1,7 @@
 // Use a disposable library and workspace. The original HTML file must survive removal.
 const assert=require('node:assert/strict'),fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path');
 const {spawn}=require('node:child_process'),{once}=require('node:events'),{pathToFileURL}=require('node:url');
-const engines=require(process.env.ATLAS_PLAYWRIGHT||'playwright');
+const engines=require('./browser.cjs');
 (async()=>{
  const root=path.resolve(__dirname,'..'),tmp=await fs.mkdtemp(path.join(os.tmpdir(),'atlas-remove-check-')),web=path.join(tmp,'app'),work=path.join(web,'workspace');
  await fs.mkdir(web);

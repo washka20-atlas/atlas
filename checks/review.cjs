@@ -2,7 +2,7 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path');
 const {spawn,execFileSync}=require('node:child_process'),{once}=require('node:events');
-const {chromium}=require(process.env.ATLAS_PLAYWRIGHT||'playwright');
+const {chromium}=require('./browser.cjs');
 const root=path.resolve(__dirname,'..');
 function context(state,name='get_review_context',args={}){
   const payload={jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}};

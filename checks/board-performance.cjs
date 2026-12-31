@@ -1,7 +1,7 @@
 // Only the controller can provide the loopback origin. Emit numeric observations,
 // never URLs, frame names, content, selectors from a board, or exception messages.
 'use strict';
-const pw = require(process.env.ATLAS_PLAYWRIGHT || 'playwright');
+const pw = require('./browser.cjs');
 const readline = require('node:readline');
 const http = require('node:http');
 // Match a browser's bounded HTTP/1 connection pool. Unbounded fan-out can

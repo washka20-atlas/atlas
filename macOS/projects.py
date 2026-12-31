@@ -9,9 +9,9 @@ from pathlib import PurePosixPath
 from uuid import uuid4
 
 if __package__:
-    from . import reviews, variants
+    from . import reviews, variants, edit_history
 else:
-    import reviews, variants
+    import reviews, variants, edit_history
 
 FORMAT='atlas-project'
 def initialize(db):
@@ -64,12 +64,30 @@ def current(db,root,board,path):
     notes={json.loads(k)[1]:json.loads(v)['text'] for k,v in db.execute("SELECT k,body FROM records WHERE space='notes' AND substr(k,1,length(?))=?",(prefix,prefix))}
     return {'title':title,'package':pkg,'layout':layout,'notes':notes,'comments':reviews.context(db,board)['comments']}
 def versions(db,board):
-    return [dict(zip(('id','title','kind','created','author'),r)) for r in db.execute(
+    rows=[dict(zip(('id','title','kind','created','author'),r)) for r in db.execute(
         """SELECT id,title,kind,created,coalesce(author,'') FROM project_versions
            LEFT JOIN project_authors USING(board,id) WHERE board=? ORDER BY created DESC,id""",(board,))]
+    if edit_history.exists(db):
+        rows.extend(dict(id=vid,title='До правки · '+screen,kind='backup',created=created,author='MCP')
+                    for vid,screen,created in db.execute('SELECT id,screen,created FROM project_edits WHERE board=?',(board,)))
+        rows.sort(key=lambda r:(r['created'],r['id']),reverse=True)
+    return rows
+
+def purge_edits(db,board):
+    edit_history.purge(db,board)
+
+def save_edit(db,board,snap,screen,html):
+    return edit_history.save(db,board,str(uuid4()),stamp(),snap,screen,variants.digest(html))
+
+def prior_html(db,board,args):
+    screen=args['screen_id']
+    prev=edit_history.load(db,board,args['backup_id'],screen=screen,expected=args['expected_sha256'])
+    pkg=prev['package']
+    return pkg['files'][screen_index(pkg)[screen]['file']]
+
 def version(db,board,vid):
     row=db.execute('SELECT payload FROM project_versions WHERE board=? AND id=?',(board,vid)).fetchone()
-    if row is None:raise ValueError('Версия не найдена.')
+    if row is None:return edit_history.load(db,board,vid)
     return json.loads(row[0])
 def insert_version(db,board,vid,name,kind,created,snap,author=''):
     if not isinstance(author,str) or len(author)>160:raise ValueError('Некорректный автор версии.')

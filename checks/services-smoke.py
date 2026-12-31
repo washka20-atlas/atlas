@@ -17,6 +17,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 PANELS = ('artifacts', 'canvas', 'library')
+SECTIONS = ('projects', 'inbox', 'screens', 'boards')
 OTHERS = ('tools', 'tasks', 'backups', 'lessons', 'assistants', 'diagnostics', 'team', 'notifications')
 SERVICES = ('discussions', *OTHERS)
 BOARD = 'service-smoke'
@@ -83,11 +84,17 @@ class Profile:
     def verify(self, disabled=(), removed=()):
         expected = {key: key not in disabled for key in SERVICES}
         require(self.plugins('services') == expected, f'Unexpected service set with {disabled} off')
-        require(self.plugins('handlers') == dict.fromkeys(PANELS, True), 'Panel state changed')
+        require(self.plugins('handlers') == dict.fromkeys((*PANELS, *SECTIONS, 'sections'), True), 'Panel state changed')
         catalog = self.plugins('catalog')
         require(not catalog['errors'], catalog['errors'])
         found = {row['manifest']['id']: row for row in catalog['plugins']}
-        require(set(found) == {'atlas.' + key for key in (*PANELS, *SERVICES)}, 'Expected 12 packages')
+        require(set(found) == {'atlas.' + key for key in (*PANELS, *SERVICES, *SECTIONS)}, 'Expected 16 packages')
+        for key in SECTIONS:
+            row = found['atlas.' + key]
+            manifest = row['manifest']
+            require(manifest['panel'] == 'section' and manifest['permissions'] == ['library.read']
+                    and not manifest['commands'] and not manifest['dependencies'], f'Bad section: {key}')
+            require(row['enabled'] and row['installed'], f'Disabled section: {key}')
         for key in SERVICES:
             row = found['atlas.' + key]
             manifest = row['manifest']
@@ -258,7 +265,7 @@ def upgrade(profile):
     target = staged / 'build'
     env = dict(os.environ, CARGO_TARGET_DIR=str(target))
     changed = {}
-    for key in (*PANELS, *SERVICES):
+    for key in (*PANELS, *SERVICES, *SECTIONS):
         name = f'atlas.{key}.atlasplugin'
         raw = (profile.contents / 'Resources' / name).read_bytes()
         if key in disabled:

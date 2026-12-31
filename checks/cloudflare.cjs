@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const {randomBytes,randomUUID} = require('node:crypto');
 const os = require('node:os');
 const path = require('node:path');
-const pw = require(process.env.ATLAS_PLAYWRIGHT||'playwright');
+const pw = require('./browser.cjs');
 const {client,configuredLibrary} = require('./clients.cjs');
 const {waitForRoom} = require('./journey.cjs');
 

@@ -1,5 +1,6 @@
 """Signed release feeds against a temporary core and disposable profiles, without a network."""
 import hashlib
+from contextlib import closing
 import io
 import json
 import os
@@ -209,7 +210,7 @@ class PluginUpdates(unittest.TestCase):
         self.assertFalse(self.call('handlers')['artifacts'])
         self.assertTrue((local / 'local.atlasplugin').exists())
         changed = bundles['atlas.tasks'] + b' '
-        with sqlite3.connect(self.root / 'Plugins.sqlite3') as db:
+        with closing(sqlite3.connect(self.root / 'Plugins.sqlite3')) as db, db:
             db.execute("UPDATE packages SET package=? WHERE id='atlas.tasks'", (changed,))
             db.execute("UPDATE builtins SET hash=? WHERE id='atlas.tasks'", (hashlib.sha256(changed).hexdigest(),))
         self.assertFalse(self.call('services')['tasks'])
@@ -287,7 +288,7 @@ class PluginUpdates(unittest.TestCase):
     def test_remove_all_does_not_follow_registry_links_to_user_database(self):
         self.binary = self.minimal
         docs = self.root / 'library.sqlite3'
-        with sqlite3.connect(docs) as db:
+        with closing(sqlite3.connect(docs)) as db, db:
             db.execute('CREATE TABLE documents(title TEXT)')
         original = docs.read_bytes()
         registry = self.root / 'Plugins.sqlite3'
@@ -353,7 +354,7 @@ class PluginUpdates(unittest.TestCase):
         self.assertFalse(self.call('services')['tasks'])
         self.call('enable', ids=['atlas.tasks'], approved={'atlas.tasks':candidate['sha256']})
         self.assertTrue(self.call('services')['tasks'])
-        with sqlite3.connect(self.root / 'Plugins.sqlite3') as db:
+        with closing(sqlite3.connect(self.root / 'Plugins.sqlite3')) as db, db:
             db.execute("UPDATE packages SET signature=x'' WHERE id='atlas.tasks'")
         self.assertEqual(self.call('services'), dict.fromkeys(SERVICES, False))
 
@@ -515,7 +516,7 @@ class PluginUpdates(unittest.TestCase):
         self.call('enable',ids=[LIBRARY,CANVAS],approved={r['manifest']['id']:r['sha256'] for r in valid})
         self.call('prepare',id=LIBRARY,document='local',screen='a',revision=1,
                   request='req',command='atlas.library.open',deny=True)
-        with sqlite3.connect(self.root / 'Plugins.sqlite3') as db:
+        with closing(sqlite3.connect(self.root / 'Plugins.sqlite3')) as db, db:
             db.execute("UPDATE packages SET signature=x'' WHERE id=?", (LIBRARY,))
         self.assertEqual(self.call('handlers'),dict(canvas=True,artifacts=False,library=False))
         self.call('libraryPanel',deny=True)
@@ -574,7 +575,7 @@ class PluginUpdates(unittest.TestCase):
         self.call('enable',ids=[CANVAS],approved={CANVAS:valid['sha256']})
         self.call('prepare',id=CANVAS,document='local',screen='a',revision=1,
                   request='req',command='atlas.canvas.open',deny=True)
-        with sqlite3.connect(self.root / 'Plugins.sqlite3') as db:
+        with closing(sqlite3.connect(self.root / 'Plugins.sqlite3')) as db, db:
             db.execute("UPDATE packages SET signature=x'' WHERE id=?", (CANVAS,))
         self.assertEqual(self.call('canvasStatus'), dict(available=False,enabled=False,hash=None))
         self.call('canvasPanel',deny=True)

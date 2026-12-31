@@ -4,7 +4,7 @@ const fs=require('node:fs/promises');
 const {randomUUID}=require('node:crypto');
 const path=require('node:path');
 const {client,configuredLibrary}=require('./clients.cjs');
-const pw=require(process.env.ATLAS_PLAYWRIGHT||'playwright');
+const pw=require('./browser.cjs');
 
 (async()=>{
   const engine=process.env.ATLAS_ENGINE||'chromium';

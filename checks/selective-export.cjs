@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path');
 const {pathToFileURL}=require('node:url');
 const {client,configuredLibrary}=require('./clients.cjs');
-const pw=require(process.env.ATLAS_PLAYWRIGHT||'playwright');
+const pw=require('./browser.cjs');
 const seed=html=>JSON.parse(html.match(/<script id="seed" type="application\/json">(.*?)<\/script>/s)[1]);
 const title='План до 1.0';
 const fixture={

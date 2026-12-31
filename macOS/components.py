@@ -28,13 +28,21 @@ def tree(root):
     return result.hexdigest()
 
 
+def without_owner(info):
+    info.uid = info.gid = 0
+    info.uname = info.gname = ''
+    return info
+
+
 def release(desktop, team, output, arch):
     info = plistlib.loads(Path(__file__).with_name('Info.plist').read_bytes())
     version = info['CFBundleShortVersionString']
     # Browser pages can run only the exact first-party versions audited with this shell.
-    pins = Path(__file__).with_name('BundledPlugins')
+    # Keep the original signed releases usable through an app-only upgrade.
+    pins = [Path(__file__).with_name(folder) for folder in ('BundledPlugins', 'WorkspaceSDK')]
     names = ('canvas', 'library')
-    approved = {name:sha256((pins/f'atlas.{name}.atlasplugin').read_bytes()).hexdigest() for name in names}
+    approved = {name:[sha256((folder/f'atlas.{name}.atlasplugin').read_bytes()).hexdigest()
+                      for folder in pins] for name in names}
     (desktop/'Resources/BrowserPins.json').write_text(json.dumps(approved,sort_keys=True))
     manifest = {}
     for kind, root in (('desktop',desktop),('team',team)):
@@ -42,7 +50,7 @@ def release(desktop, team, output, arch):
         file = output / f'Atlas-{kind}-{version}-macOS-{arch}.tar.gz'
         with tarfile.open(file,'w:gz',compresslevel=5) as archive:
             for path in sorted(root.iterdir()):
-                archive.add(path,arcname=path.name)
+                archive.add(path,arcname=path.name,filter=without_owner)
         manifest[kind] = dict(file=file.name, sha256=sha256(file.read_bytes()).hexdigest(),
                               tree=digest, size=file.stat().st_size)
     (output/'Components.json').write_text(json.dumps(manifest,sort_keys=True,indent=2)+'\n')

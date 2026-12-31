@@ -138,7 +138,10 @@ struct ArtifactSmoke {
       "PASS offline Vue list, legacy HTML, relative CSS and JS, no bridge, import/export, separate copy, resume"
     )
     if CommandLine.arguments.contains("--update") {
+      var previousVersion:String?
       run {
+        previousVersion=try await host.catalog().plugins.first { $0.manifest.id == "atlas.artifacts" }?.manifest.version
+        precondition(previousVersion != nil)
         let config=URLSessionConfiguration.ephemeral
         config.protocolClasses=[FixtureFeed.self]
         let downloads=PluginDownloads(state:root,configuration:config)
@@ -164,13 +167,13 @@ struct ArtifactSmoke {
       manager.openArtifacts()
       wait("updated instance") { manager.artifacts?.currentDocument?.id == doc.id }
       wait("new code not loaded") {
-        query(manager.artifacts!.sidebar!, "document.body.dataset.release") == "0.1.1"
+        query(manager.artifacts!.sidebar!, "document.body.dataset.release") == "updated"
       }
       manager.artifacts?.close()
       run {
         _ = try await host.run("rollback", ["id": "atlas.artifacts"])
         let p = try await host.catalog().plugins.first { $0.manifest.id == "atlas.artifacts" }
-        precondition(p?.manifest.version == "0.1.0" && p?.enabled == true)
+        precondition(p?.manifest.version == previousVersion && p?.enabled == true)
       }
       print(
         "PASS real signed package, offline trial, rejected broken script, reload without a rebuild, rollback"

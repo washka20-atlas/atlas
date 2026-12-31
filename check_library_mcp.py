@@ -22,15 +22,14 @@ def verify(tmp):
     db.commit()
     with subprocess.Popen([sys.executable, '-B', str(Path(__file__).with_name('mcp.py')), str(folder)],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
-                          env={**os.environ, 'ATLAS_STATE_DIR': str(tmp)}) as p:
+                          env={**os.environ, 'ATLAS_STATE_DIR': str(tmp), 'HOME': str(tmp)}) as p:
         def call(name, fail=False, **args):
             req = {'id': 8, 'method': 'tools/call', 'params': {'name': name, 'arguments': args}}
             p.stdin.write(json.dumps(req) + '\n')
             p.stdin.flush()
             r = json.loads(p.stdout.readline())['result']
             assert bool(r.get('isError')) == fail, (name, r)
-            if not fail:
-                return json.loads(r['content'][0]['text'])
+            return r if fail else json.loads(r['content'][0]['text'])
         try:
             assert not call('library_list')
             a = call('library_create', title='Макет', screens=[{'id': 'one', 'html': '<b>1</b>'}])
@@ -60,6 +59,29 @@ def verify(tmp):
             assert len(projects.versions(db, bid)) == 4
             assert len(projects.version(db, bid, b['backup_id'])['package']['screens']) == 1
             assert call('get_review_context')['board_id'] is None
+            before = call('library_read', board_id=bid, screen_id='two')
+            assert before['sdk_selection'] == dict(document=bid, screen='two', title='Вкладка',
+                                                  revision=int(before['revision'].split('.')[0]))
+            edit = dict(board_id=bid, screen_id='two', expected_sha256=before['sha256'],
+                        revision=before['revision'], html='<b>Human</b>', operation_id='original-edit')
+            changed = call('library_edit', **edit)
+            assert call('library_edit', **edit) == changed
+            assert projects.version(db, bid, changed['backup_id'])['package']['files']['two.html'] == before['html']
+            assert projects.versions(db, bid)[0]['author'] == 'MCP'
+            stale = dict(edit, html='AI', operation_id='late-edit')
+            for revision in [before['revision'], changed['revision']]:
+                conflict = call('library_edit', fail=True, **dict(stale, revision=revision))
+                assert json.loads(conflict['content'][0]['text'])['code'] == 'stale'
+            assert len(projects.versions(db, bid)) == 5
+            assert call('library_read', board_id=bid, screen_id='two')['html'] == edit['html']
+            db.execute('CREATE TABLE team_rooms(board TEXT,role TEXT)')
+            db.execute('INSERT INTO team_rooms VALUES (?,?)', (bid, 'viewer'))
+            db.commit()
+            assert not call('library_list')
+            call('library_edit', fail=True, **dict(stale, revision=changed['revision'], expected_sha256=changed['sha256']))
+            call('library_read', fail=True, board_id=bid)
+            assert len(projects.versions(db, bid)) == 5
+            db.execute('DELETE FROM team_rooms')
             variants.write(db, 'library-meta', bid, {'id': bid, 'trashed': True})
             db.commit()
             assert not call('library_list')

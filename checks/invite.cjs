@@ -3,7 +3,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const {randomUUID} = require('node:crypto');
-const pw = require(process.env.ATLAS_PLAYWRIGHT || 'playwright');
+const pw = require('./browser.cjs');
 const engine=process.env.ATLAS_ENGINE||'chromium';
 const {services,client}=require('./clients.cjs');
 

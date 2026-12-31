@@ -5,7 +5,7 @@ const path = require('node:path');
 const fs = require('node:fs/promises');
 const {execFileSync} = require('node:child_process');
 const os = require('node:os');
-const playwright = require(process.env.ATLAS_PLAYWRIGHT || 'playwright');
+const playwright = require('./browser.cjs');
 
 function fixture() {
   const screens = [], files = {};

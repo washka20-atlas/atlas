@@ -18,7 +18,7 @@ import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 from library_preview import LARGE_RECORD, item_header, read_package, validate_blob, library_view
 
 MAX_BODY = 64 * 1024 * 1024
@@ -31,9 +31,12 @@ class Problem(Exception):
 
 SERVICES={'discussions','tasks','assistants','backups','notifications','tools','lessons','diagnostics','team'}
 HANDLERS={'canvas','library','artifacts'}
+SECTIONS={'sections','projects','inbox','screens','boards'}
 
 
 def checked_flags(flags, names):
+    if names == HANDLERS and isinstance(flags,dict) and set(flags)==HANDLERS | SECTIONS:
+        names=HANDLERS | SECTIONS
     if not isinstance(flags,dict) or set(flags)!=names or any(type(v)!=bool for v in flags.values()):
         raise Problem(503,'Не удалось проверить службы Атласа.')
     return flags
@@ -117,6 +120,26 @@ def artifact_unavailable():
     <h1>Артефакты отключены</h1><p>Для просмотра HTML включите «Артефакты» в меню «Плагины».</p>
     <button id="open" onclick="location.reload()">Повторить</button>
     <a href="/library.html">В библиотеку</a></html>""".encode()
+
+
+def resume_canvas(server):
+    # Never follow a saved URL. Rebuild a local link from an active personal board ID.
+    fallback='/index.html?workspace=1'
+    with server.team.store.db(False) as db:
+        recent=db.execute("SELECT body FROM records WHERE space='preferences' AND k='recent'").fetchone()
+        if not recent:return fallback
+        key=json.loads(recent[0]).get('id')
+        if (not isinstance(key,str) or not key or len(key)>4096 or
+                key.startswith(('disk:', 'shared-')) or key=='board:atlas-desktop-workspace'):
+            return fallback
+        row=db.execute("""SELECT i.rowid,m.body FROM records i
+            LEFT JOIN records m ON m.space='library-meta' AND m.k=i.k
+            WHERE i.space='items' AND i.k=?""",(key,)).fetchone()
+        if not row:return fallback
+        meta=json.loads(row[1]) if row[1] else {}
+        if meta.get('trashed') or meta.get('purged') or item_header(db,row[0])[0]!='board':
+            return fallback
+        return '/index.html?'+urlencode({'item':key})
 
 
 def standalone_artifact(server, item):
@@ -340,6 +363,14 @@ class Handler(BaseHTTPRequestHandler):
                 if self.headers.get('Sec-Fetch-Dest') in ('frame','iframe') and (path=='/' or Path(path).suffix.lower() in ('.html','.htm')):
                     self.reply(204,b'')
                     return
+                if path=='/index.html' and q=={'resume':['canvas']}:
+                    target=resume_canvas(self.server)
+                    self.send_response(302)
+                    self.send_header('Location',target)
+                    self.send_header('Cache-Control','no-store')
+                    self.send_header('Content-Length','0')
+                    self.end_headers()
+                    return
                 body,mime=self.asset(path,q);self.reply(200,body,mime)
             else:raise Problem(405,'Метод не поддерживается.')
         except Problem as ex:self.failure(path,obj,ex.status,ex.reason,ex)
@@ -389,7 +420,10 @@ class Handler(BaseHTTPRequestHandler):
                 try:handlers=plugin_request(self.server,'handlers')
                 except Problem:handlers={}
                 if library:
-                    if not handlers.get('library'):return library_unavailable(),MIME['.html']
+                    enabled=handlers.get('library') is True
+                    if not (enabled or handlers.get('sections') or any(self.server.services.get(name) for name in ('discussions','tasks'))):
+                        return library_unavailable(),MIME['.html']
+                    raw=raw.replace(b'<head>',b'<head><script data-atlas-desktop>window.atlasLibraryEnabled='+encoded(enabled)+b'</script>',1)
                     raw=raw.replace(b'<script id="runtime">',b'<script data-atlas-desktop src="/ui/library-host.js"></script><script id="runtime">',1)
                 elif path=='/index.html' and standalone_artifact(self.server,params.get('item',[''])[0]):
                     if not handlers.get('artifacts'):return artifact_unavailable(),MIME['.html']
@@ -408,7 +442,7 @@ class Handler(BaseHTTPRequestHandler):
             if language in ('system','ru','en'):
                 extra.append(f'<script data-atlas-desktop>window.atlasLanguage.set("{language}")</script>')
             styles=('team.css','preferences.css','diagnostics.css','connect.css','workspace.css','tasks.css')
-            scripts=('navigation.js','model-picker.js','diagnostics.js','preferences.js','connect.js','team.js','tasks.js')
+            scripts=('navigation.js','model-picker.js','diagnostics.js','extensions.js','preferences.js','connect.js','team.js','tasks.js')
             if canvas:scripts=('canvas-host.js',*scripts)
             if library:
                 styles+=('setup.css',)
@@ -445,11 +479,11 @@ class Handler(BaseHTTPRequestHandler):
             # Independently downloaded versions use WKContentWorld in the Mac app.
             code=plugin_request(self.server,name+'Panel')
             if getattr(sys,'frozen',False) and os.environ.get('ATLAS_COMPONENT_PROFILE'):
-                expected=json.loads((self.server.assets.parent/'BrowserPins.json').read_bytes()).get(name)
+                expected=json.loads((self.server.assets.parent/'BrowserPins.json').read_bytes()).get(name,[])
             else:
                 package=self.server.canvas_core.parent.parent/f'Resources/atlas.{name}.atlasplugin'
-                expected=hashlib.sha256(package.read_bytes()).hexdigest() if package.is_file() and not package.is_symlink() and package.stat().st_size<=4*1024*1024 else None
-            if expected!=code['hash']:
+                expected=[hashlib.sha256(package.read_bytes()).hexdigest()] if package.is_file() and not package.is_symlink() and package.stat().st_size<=4*1024*1024 else []
+            if not isinstance(expected,list) or code['hash'] not in expected:
                 raise Problem(409,'Откройте обновлённый плагин в приложении Атлас.')
             return code
         if path=='/api/backups':
@@ -504,8 +538,9 @@ class Handler(BaseHTTPRequestHandler):
             self.server.bridge.dump(workspace/'canvas-view.json',obj);return {}
         if path=='/api/workspace/import' and method=='POST':
             import fcntl
+            material=set(obj)=={'material'}
             files=obj.get('files');page=obj.get('page')
-            if not isinstance(files,dict) or not files:raise Problem(400,'Нужны HTML-файлы.')
+            if not material and (not isinstance(files,dict) or not files):raise Problem(400,'Нужны HTML-файлы.')
             if page is not None and (not isinstance(page,str) or not page.strip() or len(page)>160):
                 raise Problem(400,'Некорректная страница.')
             with self.server.workspace_lock, (workspace/'.atlas.lock').open('a') as lock:
@@ -514,6 +549,11 @@ class Handler(BaseHTTPRequestHandler):
                 m=self.server.bridge.read(workspace/'screens.json')
                 manifest={'screens':m} if isinstance(m,list) else m
                 rows=self.server.bridge.screens(workspace,manifest)
+                if material:
+                    import materials
+                    if getattr(self.server,'canvas_core',None) and not plugin_request(self.server,'handlers').get('canvas'):
+                        raise Problem(403,'Плагин холста выключен.')
+                    return materials.replace(self.server.bridge,workspace,rows,obj['material'],Problem)
                 pages=manifest.get('pages') or []
                 default=pages[0] if pages else 'Страница 1'
                 if page and page!=default and page not in pages and not any(s.get('page')==page for s in rows):
@@ -687,6 +727,7 @@ class Handler(BaseHTTPRequestHandler):
                         removed=db.execute("DELETE FROM records WHERE space IN ('items','team-items') AND k=?",(key,)).rowcount
                         reviews.forget(db,key)
                         db.execute('DELETE FROM project_versions WHERE board=?',(key,))
+                        projects.purge_edits(db,key)
                         note_prefix='['+encoded(key).decode()+','
                         db.execute("DELETE FROM records WHERE space='notes' AND substr(k,1,length(?))=?",(note_prefix,note_prefix))
                         prefix='atlas-library-view:/index.html:'+key+':'
@@ -807,7 +848,7 @@ def main():
         from types import SimpleNamespace
         flags=plugin_request(SimpleNamespace(database=state/'library.sqlite3',canvas_core=packaged_core()),'runtime')
         handlers=checked_flags(flags['handlers'],HANDLERS)
-        if not (handlers['library'] or handlers['canvas'] or any(checked_flags(flags['services'],SERVICES).values())):
+        if not (handlers['library'] or handlers.get('sections') or handlers['canvas'] or any(checked_flags(flags['services'],SERVICES).values())):
             raise SystemExit('Откройте плагин в Атласе, чтобы начать работу.')
     if not frozen:sys.path.insert(0,str(root))
     import bridge,catalog
@@ -904,6 +945,15 @@ if __name__=='__main__':
         except (ValueError,OSError,sqlite3.Error,KeyError,TypeError) as err:
             response={'error':str(err)}
         sys.stdout.buffer.write(encoded(response))
+    elif sys.argv[1:2] in (['mcp'], ['mcp-worker'], ['mcp-execute']):
+        if not getattr(sys,'frozen',False):sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+        os.umask(0o077)
+        if sys.argv[1] == 'mcp-execute':
+            import mcp_runtime
+            mcp_runtime.execute()
+        else:
+            import mcp
+            (mcp.worker if sys.argv[1] == 'mcp-worker' else mcp.main)(sys.argv[2:])
     elif sys.argv[1:2]==['tools']:
         if not getattr(sys,'frozen',False):sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
         import team_tools

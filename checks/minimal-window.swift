@@ -4,7 +4,7 @@ extension AtlasApp {
         let local = CommandLine.arguments[1] == "local"
         let state=profileDirectory()!
         let host=PluginHost(binaries:binaries!,state:state)
-        let deadline=Date().addingTimeInterval(local ? 65 : 200)
+        let deadline=Date().addingTimeInterval(local ? 105 : 200)
         func stop(_ message:String)->Never {
             FileHandle.standardError.write(Data(("FAIL: "+message+"\n").utf8))
             exit(1)
@@ -83,23 +83,42 @@ extension AtlasApp {
         Task { @MainActor in
             do {
                 let c=try await host.catalog()
-                guard c.plugins.count==2, c.plugins.allSatisfy({$0.enabled && $0.installed}),
-                      Set(c.plugins.map{$0.manifest.id})==Set(["atlas.library","atlas.canvas"])
+                guard c.plugins.filter(\.installed).map(\.manifest.id)==["atlas.canvas"],
+                      c.plugins.filter(\.enabled).map(\.manifest.id)==["atlas.canvas"]
                   else {stop("unrequested module enabled")}
                 verified=true
             } catch {stop("invalid installed packages")}
         }
         wait("plugins"){verified}
+        guard !window.isVisible,let id=URLComponents(url:view.url!,resolvingAgainstBaseURL:false)?
+            .queryItems?.first(where:{$0.name=="item"})?.value else {stop("first run left another window or no board")}
+        waitForPanel(view,"board remembered","(JSON.parse(localStorage.getItem('atlas-recent-board')||'{}')).id===new URL(location.href).searchParams.get('item')")
         let previous=service
-        launchLibrary()
-        wait("no library"){ self.windows.count==2 && self.windows.last?.isLibrary==true }
-        let library=windows.last!.window!.contentView!.subviews.compactMap{$0 as? WKWebView}.first!
+        canvas.window?.performClose(nil)
+        wait("closed canvas"){self.windows.isEmpty}
+        newWindow()
+        wait("resume the same board"){self.windows.count==1 && self.windows.first?.hasCanvas==true}
+        let reopened=windows[0]
+        let library=reopened.window!.contentView!.subviews.compactMap{$0 as? WKWebView}.first!
+        guard URLComponents(url:library.url!,resolvingAgainstBaseURL:false)?.queryItems?.first(where:{$0.name=="item"})?.value==id
+          else {stop("opened another board instead of the saved board")}
+        print("PASS one click, only Canvas, same board after reopening")
+        reopened.home()
+        waitForPanel(library,"Library offer in the same window","!!document.querySelector('#open')?.onclick && !document.querySelector('#runtime')")
+        var answers=0
+        confirm(["Отмена","Cancel"])
+        library.evaluateJavaScript("document.getElementById('open').click()")
+        wait("cancel Library"){answers==1}
+        idle()
+        precondition(windows.count==1 && !window.isVisible && runtime?.handlers["library"]==false)
+        confirm(["Скачать и открыть","Download and open"])
+        library.evaluateJavaScript("document.getElementById('open').click()")
+        wait("activate Library"){ self.windows.count==1 && self.windows.first === reopened && self.runtime?.handlers["library"]==true }
         // Occluded windows defer painting cards until visible. Verify the saved board by ID too.
         waitForPanel(library, "downloaded library", """
           document.documentElement.dataset.libraryPlugin==='ready' && !!document.querySelector('#libnew') &&
              (document.hidden || !!document.querySelector('.libentry')) && !document.querySelector('.live-layer')
         """)
-        guard let id=URLComponents(url:view.url!,resolvingAgainstBaseURL:false)?.queryItems?.first(where:{$0.name=="item"})?.value else {stop("no board id")}
         var saved=false
         library.callAsyncJavaScript("""
             const items=await window.atlasHost.api('items?view=index');
@@ -109,8 +128,8 @@ extension AtlasApp {
             saved=true
         }
         wait("saved board"){saved}
-        precondition(previous === service && service?.isRunning==true)
-        print("PASS one click, same Atlas, only Canvas and Library installed, library and canvas mounted")
+        precondition(answers==2 && previous === service && service?.isRunning==true)
+        print("PASS explicit Library activation after cancel, same window and saved board")
         for w in windows {w.close()}
         while !windows.isEmpty {
             if Date()>deadline{stop("closing windows")}
@@ -124,6 +143,7 @@ extension AtlasApp {
                     if Date()>deadline{stop("no confirmation")}
                     if let root=NSApp.modalWindow?.contentView,let b=views(root).compactMap({$0 as? NSButton}).first(where:{titles.contains($0.title)}) {
                         timer.invalidate()
+                        answers+=1
                         b.performClick(nil)
                     }
                 }
@@ -150,6 +170,37 @@ extension AtlasApp {
             precondition(windows.isEmpty && service?.isRunning==true && components!.ready==["desktop"])
             print("PASS background service without a library or canvas window")
             removeAll()
+            for (index, expected) in [
+                (3,["library","tasks","projects"]),
+                (2,["library","canvas","artifacts","projects","boards","screens"]),
+                (1,["library","canvas","artifacts","discussions","tasks","notifications","team","projects","inbox","boards","screens"])
+            ] {
+                m.showFirstRun()
+                idle()
+                guard let menu=controls().first(where:{$0.identifier?.rawValue=="atlas.starter"}) as? NSPopUpButton else {stop("no starter menu")}
+                menu.selectItem(at:index)
+                guard NSApp.sendAction(menu.action!,to:menu.target,from:menu),let button=action("atlas.startKit"),button.isEnabled else {stop("starter unavailable")}
+                button.performClick(nil)
+                idle()
+                wait("starter set \(index)"){self.windows.count==1 && self.windows[0].isLibrary}
+                var accepted=false
+                Task { @MainActor in
+                    do {
+                        let c=try await host.catalog()
+                        let actual=Set(c.plugins.filter(\.enabled).map(\.manifest.id))
+                        if actual != Set(expected.map{"atlas."+$0}) {stop("Unexpected set: "+actual.sorted().joined(separator:", "))}
+                        accepted=true
+                    } catch {stop("cannot read preset")}
+                }
+                wait("exact active set"){accepted}
+                guard !window.isVisible else {stop("starter kept extra manager")}
+                windows[0].close()
+                wait("closed kit"){self.windows.isEmpty}
+                m.show(from:nil)
+                idle()
+                removeAll()
+            }
+            print("PASS Personal, Design, Team, exact independent sections and no extra windows")
         }
         print("PASS complete removal, host stopped, no installed components or downloaded packages")
         m.close()

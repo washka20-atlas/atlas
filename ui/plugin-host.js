@@ -10,7 +10,9 @@
   const name=kind+'Plugin',client=kind==='canvas'?'atlasBrowserCanvas':'atlasBrowserLibrary';
   const ru=()=>window.atlasLanguage?.lang!=='en';
   let gate,focus,control,starting,request=0,stale=false,read=0,watch,retry;
-  let enabled=true,handlers;
+  let enabled=kind!=='library'||window.atlasLibraryEnabled!==false,handlers;
+  const independent=()=>kind==='library'&&(typeof handlers?.sections==='boolean'||!!window.atlasExtensions||
+    (handlers===undefined&&window.atlasLibraryEnabled===false));
   function showGate(error){
     if(!gate){
       focus=document.activeElement;
@@ -23,7 +25,8 @@
       heading.id='atlasPausedTitle';detail.id='atlasPausedDetail';
       button.type='button';button.className='primary';
       button.onclick=()=>{
-        if(native)bridge[kind==='library'?'atlasLibrary':'atlasCanvas'].postMessage('plugins');
+        if(window.atlasExtensions)dispatchEvent(new Event('atlas-plugins-open'));
+        else if(native)bridge[kind==='library'?'atlasLibrary':'atlasCanvas'].postMessage('plugins');
         else observe();
       };
       gate.addEventListener('cancel',e=>e.preventDefault());
@@ -36,12 +39,16 @@
       (ru()?'Плагин «'+label+'» выключен':label+' is off');
     gate.querySelector('p').textContent=error|| (ru()?'Окно и введённые данные сохранены. Включите плагин, чтобы продолжить.':'Your window and input are kept. Enable the plugin to continue.');
     gate.querySelector('button').textContent=native?(ru()?'Открыть плагины':'Open Plugins'):(ru()?'Проверить снова':'Check again');
-    if(!gate.open)gate.showModal();
+    if(!gate.open&&(!window.atlasExtensions||!document.querySelector('#atlasPreferences[open]')))gate.showModal();
   }
+  document.addEventListener('close',event=>{
+    if(event.target.id==='atlasPreferences'&&gate&&!gate.open&&!event.target.open)gate.showModal();
+  },true);
+  addEventListener('atlas-settings-open',()=>gate?.close());
   function resume(){
     if(gate){gate.close();gate.remove();gate=null;}
     window.atlasSetPagePaused(false);
-    if(focus?.isConnected)focus.focus({preventScroll:true});
+    if(focus?.isConnected&&(!window.atlasExtensions||!document.querySelector('#atlasPreferences[open]')))focus.focus({preventScroll:true});
     focus=null;
   }
   function dispose(){
@@ -97,7 +104,9 @@
     ready,
     register(hooks){
       control=hooks;
-      return enabled?mount():new Promise(resolve=>{hooks.resume=resolve;});
+      if(enabled)return mount();
+      if(independent())return Promise.resolve(true);
+      return new Promise(resolve=>{hooks.resume=resolve;});
     }
   };
   window.atlasApplyPlugins=async(snapshot,changed=[])=>{
@@ -110,13 +119,23 @@
     if(!next||replace){
       if(enabled||replace){
         enabled=false;
-        window.atlasSetPagePaused(true);
+        if(!independent())window.atlasSetPagePaused(true);
         dispose();
-        if(!next)showGate();
+        if(!next&&!independent())showGate();
       }
     }
+    window.atlasScope?.applySections(handlers);
     if(!window.atlasApplyServices(snapshot.services))return false;
-    if(!next)return true;
+    if(!next){
+      if(independent()){
+        if(window.atlasPagePaused)resume();
+        if(control?.resume){control.resume(true);delete control.resume;}
+        if(previous?.library!==false)dispatchEvent(new Event('atlas-library-reload'));
+      }else if(!window.atlasPagePaused){
+        window.atlasSetPagePaused(true);showGate();
+      }
+      return true;
+    }
     enabled=true;
     if(kind==='artifacts')resume();
     if(control&&dataset[name]!=='ready'){

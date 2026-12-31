@@ -1,7 +1,7 @@
 // Full acceptance path. Use two empty (disposable) hosts and their app/state roots.
 const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=require('node:path');
 const {execFileSync}=require('node:child_process'),{pathToFileURL}=require('node:url');
-const engines=require(process.env.ATLAS_PLAYWRIGHT||'playwright');
+const engines=require('./browser.cjs');
 (async()=>{
  const [origin,peerOrigin,stateDir,out]=process.argv.slice(2),root=path.resolve(__dirname,'..'),engine=process.env.ATLAS_ENGINE||'chromium',tag=engine;
  const browser=await engines[engine].launch({headless:true,executablePath:process.env.ATLAS_EXECUTABLE});

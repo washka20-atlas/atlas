@@ -3,7 +3,7 @@ const path = require('node:path');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const { pathToFileURL } = require('node:url');
-const playwright = require(process.env.ATLAS_PLAYWRIGHT || 'playwright');
+const playwright = require('./browser.cjs');
 
 async function fixture(root, temp, count) {
   const file = path.join(temp, count + '.html');

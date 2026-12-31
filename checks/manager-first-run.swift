@@ -53,6 +53,7 @@ struct ManagerFirstRun {
     manager.openWorkspace = { canvases += 1 }
     manager.hasWindows = { windows }
     manager.setLibrary = { library = $0 }
+    manager.openHome = { library = true }
     manager.libraryEnabled = { library }
     let content = manager.window!.contentView!
     func controls() -> [NSControl] { views(content).compactMap { $0 as? NSControl }.filter { !$0.isHiddenOrHasHiddenAncestor } }
@@ -139,18 +140,19 @@ struct ManagerFirstRun {
     precondition(!remaining.contains { $0.contains(".atlasplugin") })
     fail = false
     action(control("atlas.retry")!)
-    precondition(boards == 1 && components && toggles().count == 2 && toggles().allSatisfy { $0.state == .on })
+    precondition(boards == 1 && components && toggles().map { $0.identifier?.rawValue } == ["atlas.canvas"])
+    precondition(toggles().allSatisfy { $0.state == .on })
     action(item("Выключить все"))
     precondition(toggles().allSatisfy { $0.state == .off })
     action(control("atlas.undo")!)
     precondition(toggles().allSatisfy { $0.state == .on })
     windows = true
     action(item("Удалить все…"))
-    precondition(toggles().count == 2 && components)
+    precondition(toggles().count == 1 && components)
     windows = false
     answer("Отмена")
     action(item("Удалить все…"))
-    precondition(toggles().count == 2)
+    precondition(toggles().count == 1)
     answer("Удалить все", erase: true)
     action(item("Удалить все…"))
     precondition(!components && cleaned.last == [])

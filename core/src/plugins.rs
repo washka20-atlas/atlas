@@ -1,5 +1,6 @@
 //! Local packages. The desktop shell supplies the profile; plug-ins have no process bridge.
 use ed25519_dalek::{Signature, VerifyingKey};
+mod local;
 mod updates;
 use rusqlite::{Connection, OpenFlags, params};
 use serde::{Deserialize, Serialize};
@@ -39,8 +40,19 @@ const SERVICES: [(&str, Option<&str>); 9] = [
     ("atlas.team", option_env!("ATLAS_TEAM_HASH")),
 ];
 
+const SECTIONS: [(&str, Option<&str>); 4] = [
+    ("atlas.projects", option_env!("ATLAS_PROJECTS_HASH")),
+    ("atlas.inbox", option_env!("ATLAS_INBOX_HASH")),
+    ("atlas.screens", option_env!("ATLAS_SCREENS_HASH")),
+    ("atlas.boards", option_env!("ATLAS_BOARDS_HASH")),
+];
+
+fn is_section(id: &str) -> bool {
+    SECTIONS.iter().any(|entry| entry.0 == id)
+}
+
 fn builtins() -> impl Iterator<Item = (&'static str, Option<&'static str>)> {
-    PANELS.into_iter().chain(SERVICES)
+    PANELS.into_iter().chain(SERVICES).chain(SECTIONS)
 }
 
 fn service_name(id: &str) -> Option<&str> {
@@ -106,7 +118,7 @@ impl Package {
         }
         let package: Self = serde_json::from_slice(bytes)?;
         package.manifest.validate()?;
-        if package.manifest.panel == "service" {
+        if matches!(package.manifest.panel.as_str(), "service" | "section") {
             if !package.js.is_empty() || !package.css.is_empty() {
                 return Err("Пакет службы не может содержать код или стили".into());
             }
@@ -138,6 +150,16 @@ impl Manifest {
                 .all(|c| valid_id(&c.id) && text(&c.title, 100))
         {
             return Err("Неверное описание или несовместимая версия плагина".into());
+        }
+        if is_section(&m.id) {
+            if m.panel != "section"
+                || m.permissions != ["library.read"]
+                || !m.commands.is_empty()
+                || !m.dependencies.is_empty()
+            {
+                return Err("Неверное описание раздела".into());
+            }
+            return Ok(());
         }
         if let Some(name) = service_name(&m.id) {
             if m.panel != "service"
@@ -225,20 +247,36 @@ fn validated(
     {
         pinned = updates::legacy_pin(db, &hash)?;
     }
+    let local_pin = if pinned.is_none()
+        && signature.is_empty()
+        && let Some(db) = registry
+    {
+        local::pin(db, &hash)?
+    } else {
+        None
+    };
     verify(
         bytes,
         signature,
-        sandbox || pinned.is_some(),
+        sandbox || pinned.is_some() || local_pin.is_some(),
         option_env!("ATLAS_PLUGIN_PUBLIC_KEY"),
     )?;
     let package = Package::parse(bytes)?;
+    if let Some(id) = local_pin
+        && (id != package.manifest.id || !local::eligible(&package.manifest))
+    {
+        return Err("Недопустимый локальный пакет".into());
+    }
     if let Some(id) = pinned
         && id != package.manifest.id
     {
         return Err("Подмена ID встроенного пакета".into());
     }
     // Development profiles allow unsigned sample panels, never native services.
-    if package.manifest.panel == "service" && pinned.is_none() && signature.is_empty() {
+    if matches!(package.manifest.panel.as_str(), "service" | "section")
+        && pinned.is_none()
+        && signature.is_empty()
+    {
         return Err("Не подтверждён издатель службы".into());
     }
     Ok((package, hash))
@@ -282,7 +320,7 @@ fn catalog(db: &Connection, dir: Option<&Path>, sandbox: bool) -> Result<(Catalo
     let mut errors = Vec::new();
     let mut total = 0;
     let mut query =
-        db.prepare("SELECT id,package,signature,enabled FROM packages WHERE ? OR enabled=1")?;
+        db.prepare("SELECT id,package,signature,enabled FROM all_packages WHERE ? OR enabled=1")?;
     let mut rows = query.query([dir.is_some()])?;
     while let Some(row) = rows.next()? {
         total += row.get_ref(1)?.as_blob()?.len();
@@ -468,6 +506,23 @@ struct Preview {
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
 enum Action {
     Catalog,
+    LocalPreview {
+        path: String,
+    },
+    LocalInstall {
+        path: String,
+        approval: String,
+    },
+    Extensions {
+        #[serde(default)]
+        mcp: bool,
+    },
+    Extension {
+        id: String,
+        sha256: String,
+        #[serde(default)]
+        mcp: bool,
+    },
     ArtifactPanel,
     CanvasStatus,
     CanvasPanel,
@@ -540,6 +595,7 @@ enum Action {
         preview: bool,
     },
     Complete {
+        hash: Option<String>,
         id: String,
         document: String,
         screen: String,
@@ -620,7 +676,7 @@ fn preview_panel(db: &Connection, dir: &Path, sandbox: bool, installed: &Item) -
         return Err("Изменены права, зависимости или команды. Проверьте пакет вручную.".into());
     }
     let used: i64 = db.query_row(
-        "SELECT coalesce(sum(length(package)),0) FROM packages WHERE id<>?",
+        "SELECT coalesce(sum(length(package)),0) FROM all_packages WHERE id<>?",
         [&m.id],
         |r| r.get(0),
     )?;
@@ -640,7 +696,7 @@ fn installed_handler(
     active_only: bool,
 ) -> Result<Option<(Package, String, bool)>> {
     let mut query = db.prepare(
-        "SELECT package,signature,enabled FROM packages
+        "SELECT package,signature,enabled FROM all_packages
         WHERE id=? AND typeof(package)='blob' AND length(package)<=?
          AND typeof(signature)='blob' AND length(signature)<=64 AND enabled IN (0,1)
          AND (NOT ? OR enabled=1)",
@@ -681,10 +737,34 @@ fn handler(db: &Connection, id: &str, sandbox: bool, panel: bool) -> Result<Valu
     Ok(json!({"available":hash.is_some(),"enabled":false,"hash":hash}))
 }
 
+fn disable_all(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "UPDATE packages SET enabled=0 WHERE enabled=1;
+                      UPDATE workspace_packages SET enabled=0 WHERE enabled=1;",
+    )?;
+    Ok(())
+}
+
+fn package_table(db: &Connection, id: &str) -> Result<&'static str> {
+    Ok(if is_section(id) || local::installed(db, id)? {
+        "workspace_packages"
+    } else {
+        "packages"
+    })
+}
+
 fn execute(db: &Connection, path: &Path, sandbox: bool, action: Action) -> Result<Value> {
     use Action::*;
     let stage = path.parent().ok_or("Нет профиля")?.join("PluginDownloads");
     match &action {
+        LocalPreview { path } => return local::preview(db, Path::new(path)),
+        LocalInstall { path, approval } => {
+            return local::install(db, Path::new(path), approval, sandbox);
+        }
+        Extensions { mcp } => return local::active(db, sandbox, *mcp, None),
+        Extension { id, sha256, mcp } => {
+            return local::active(db, sandbox, *mcp, Some((id, sha256)));
+        }
         CanvasStatus | CanvasPanel => {
             return handler(db, CANVAS, sandbox, matches!(action, CanvasPanel));
         }
@@ -693,9 +773,21 @@ fn execute(db: &Connection, path: &Path, sandbox: bool, action: Action) -> Resul
         }
         Handlers => {
             let enabled = |id| installed_handler(db, id, sandbox, true).map(|p| p.is_some());
-            return Ok(
-                json!({"canvas":enabled(CANVAS)?, "artifacts":enabled(ARTIFACTS)?, "library":enabled(LIBRARY)?}),
-            );
+            let mut flags = json!({"canvas":enabled(CANVAS)?, "artifacts":enabled(ARTIFACTS)?, "library":enabled(LIBRARY)?});
+            if db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM builtins WHERE id='atlas.projects')",
+                [],
+                |r| r.get::<_, bool>(0),
+            )? {
+                let mut any = false;
+                for (id, _) in SECTIONS {
+                    let active = enabled(id)?;
+                    any |= active;
+                    flags[&id["atlas.".len()..]] = json!(active);
+                }
+                flags["sections"] = json!(any);
+            }
+            return Ok(flags);
         }
         Services => {
             let mut active = BTreeMap::new();
@@ -722,7 +814,12 @@ fn execute(db: &Connection, path: &Path, sandbox: bool, action: Action) -> Resul
         Update { approved, enable } => {
             return updates::apply(db, &stage, approved, enable, sandbox);
         }
-        Rollback { id } => return updates::rollback(db, &stage, id, sandbox),
+        Rollback { id } => {
+            if local::installed(db, id)? {
+                return local::rollback(db, id, sandbox);
+            }
+            return updates::rollback(db, &stage, id, sandbox);
+        }
         RemoveAll { confirm, erase } => {
             if confirm != "all" {
                 return Err("Удаление всех плагинов не подтверждено".into());
@@ -740,7 +837,7 @@ fn execute(db: &Connection, path: &Path, sandbox: bool, action: Action) -> Resul
         return Ok(json!(selection(path, document, screen, revision)?));
     }
     if matches!(action, DisableAll) {
-        db.execute("UPDATE packages SET enabled=0", [])?;
+        disable_all(db)?;
         return Ok(Value::Null);
     }
     let dir = path.parent().ok_or("Нет профиля")?.join("PluginCatalog");
@@ -772,7 +869,7 @@ fn execute(db: &Connection, path: &Path, sandbox: bool, action: Action) -> Resul
                 }
             }
             Ok(
-                json!({"plugins":items.values().collect::<Vec<_>>(),"errors":errors,"sandbox":sandbox,"retained":retained,"feed":updates::summary(db,&items)?}),
+                json!({"plugins":items.values().collect::<Vec<_>>(),"locals":local::metadata(db,&items)?,"errors":errors,"sandbox":sandbox,"retained":retained,"feed":updates::summary(db,&items)?}),
             )
         }
         ArtifactPanel => {
@@ -810,7 +907,16 @@ fn execute(db: &Connection, path: &Path, sandbox: bool, action: Action) -> Resul
                     return Err("Пустой набор плагинов".into());
                 }
                 // A preset replaces the enabled set inside the caller's transaction.
-                db.execute("UPDATE packages SET enabled=0 WHERE enabled=1", [])?;
+                disable_all(db)?;
+                // First-time migration must not turn omitted sections back on after a deliberate choice.
+                for (id, pin) in SECTIONS {
+                    if let Some(hash) = pin {
+                        db.execute(
+                            "INSERT OR IGNORE INTO builtins VALUES(?,?)",
+                            params![id, hash],
+                        )?;
+                    }
+                }
             }
             for p in planned {
                 if p.enabled && !only {
@@ -820,14 +926,16 @@ fn execute(db: &Connection, path: &Path, sandbox: bool, action: Action) -> Resul
                 if !p.enabled && approved.get(id) != Some(&p.hash) {
                     return Err("Пакет изменился. Проверьте права ещё раз.".into());
                 }
-                db.execute("INSERT INTO packages(id,package,signature,enabled) VALUES(?,?,?,1)
-                        ON CONFLICT(id) DO UPDATE SET enabled=1,package=excluded.package,signature=excluded.signature",
+                let table = package_table(db, id)?;
+                db.execute(&format!("INSERT INTO {table}(id,package,signature,enabled) VALUES(?,?,?,1)
+                        ON CONFLICT(id) DO UPDATE SET enabled=1,package=excluded.package,signature=excluded.signature"),
                         params![id,p.bytes,p.signature])?;
             }
             Ok(Value::Null)
         }
         Disable { id } => {
-            if db.execute("UPDATE packages SET enabled=0 WHERE id=?", [id])? != 1 {
+            let table = package_table(db, &id)?;
+            if db.execute(&format!("UPDATE {table} SET enabled=0 WHERE id=?"), [id])? != 1 {
                 return Err("Пакет не установлен".into());
             }
             Ok(Value::Null)
@@ -855,6 +963,7 @@ fn execute(db: &Connection, path: &Path, sandbox: bool, action: Action) -> Resul
             preview,
         } => {
             let plugin = authorized(&items, &id, &request, &command)?;
+            local::allow_panel(db, plugin, &command)?;
             if plugin.manifest.panel != "selection" {
                 return Err("Нет доступа к выделению".into());
             }
@@ -870,6 +979,7 @@ fn execute(db: &Connection, path: &Path, sandbox: bool, action: Action) -> Resul
             let selected = selection(path, document, screen, revision)?;
             let payload = Package::parse(&candidate.as_ref().unwrap_or(plugin).bytes)?;
             let mut response = json!({"js":payload.js,"css":payload.css,
+                "hash":candidate.as_ref().unwrap_or(plugin).hash,
                 "event": Message::Changed{selection:Some(selected)},
                 "command": Message::Command{request,command}});
             if let Some(next) = candidate {
@@ -878,6 +988,7 @@ fn execute(db: &Connection, path: &Path, sandbox: bool, action: Action) -> Resul
             Ok(response)
         }
         Complete {
+            hash,
             id,
             document,
             screen,
@@ -888,8 +999,18 @@ fn execute(db: &Connection, path: &Path, sandbox: bool, action: Action) -> Resul
             preview,
         } => {
             let plugin = authorized(&items, &id, &request, &command)?;
+            local::allow_panel(db, plugin, &command)?;
             if plugin.manifest.panel != "selection" {
                 return Err("Нет доступа к выделению".into());
+            }
+            let expected = preview
+                .as_ref()
+                .map(|stage| &stage.hash)
+                .unwrap_or(&plugin.hash);
+            if hash.as_ref().is_some_and(|got| got != expected)
+                || (hash.is_none() && local::installed(db, &id)?)
+            {
+                return Err("Код плагина сменился во время вызова".into());
             }
             let selected = selection(path, document, screen, revision)?;
             match reply {
@@ -903,8 +1024,9 @@ fn execute(db: &Connection, path: &Path, sandbox: bool, action: Action) -> Resul
                         if checked.installed != plugin.hash || checked.hash != next.hash {
                             return Err("Пакет изменился во время проверки".into());
                         }
+                        let table = package_table(db, &id)?;
                         db.execute(
-                            "UPDATE packages SET package=? WHERE id=? AND enabled=1",
+                            &format!("UPDATE {table} SET package=? WHERE id=? AND enabled=1"),
                             params![next.bytes, id],
                         )?;
                         response["updated"] = json!(next);
@@ -927,7 +1049,11 @@ fn execute(db: &Connection, path: &Path, sandbox: bool, action: Action) -> Resul
                 _ => Err("Ответ не соответствует текущему выделению".into()),
             }
         }
-        DisableAll
+        LocalPreview { .. }
+        | LocalInstall { .. }
+        | Extensions { .. }
+        | Extension { .. }
+        | DisableAll
         | RemoveAll { .. }
         | CanvasStatus
         | CanvasPanel
@@ -980,6 +1106,33 @@ fn linked_database(path: &Path) -> bool {
     path.is_symlink()
 }
 
+// 0.5.3 checks every row in packages, including disabled ones, on rollback.
+fn workspace_registry(db: &Connection) -> Result<()> {
+    if !db.table_exists(Some("main"), "workspace_packages")? {
+        db.execute_batch("CREATE TABLE workspace_packages(
+            id TEXT PRIMARY KEY,package BLOB NOT NULL,signature BLOB NOT NULL,enabled INTEGER NOT NULL);
+            DROP TRIGGER IF EXISTS remove_local;
+            CREATE TRIGGER remove_workspace_local AFTER DELETE ON workspace_packages
+            BEGIN DELETE FROM local_extensions WHERE id=OLD.id; END;
+            INSERT INTO workspace_packages SELECT * FROM packages WHERE id IN (SELECT id FROM local_extensions);")?;
+        for (id, _) in SECTIONS {
+            db.execute(
+                "INSERT INTO workspace_packages SELECT * FROM packages WHERE id=?",
+                [id],
+            )?;
+        }
+        db.execute(
+            "DELETE FROM packages WHERE id IN (SELECT id FROM workspace_packages)",
+            [],
+        )?;
+    }
+    db.execute_batch(
+        "CREATE TEMP VIEW IF NOT EXISTS all_packages AS
+                      SELECT * FROM packages UNION ALL SELECT * FROM workspace_packages;",
+    )?;
+    Ok(())
+}
+
 pub fn dispatch(path: &Path) -> Result<()> {
     let mut raw = Vec::new();
     io::stdin().take(65537).read_to_end(&mut raw)?;
@@ -1010,6 +1163,7 @@ pub fn dispatch(path: &Path) -> Result<()> {
 
 const SCHEMA:&str="PRAGMA secure_delete=ON;
 CREATE TABLE IF NOT EXISTS packages(id TEXT PRIMARY KEY,package BLOB NOT NULL,signature BLOB NOT NULL,enabled INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS local_extensions(id TEXT PRIMARY KEY,hash TEXT NOT NULL UNIQUE,descriptor TEXT NOT NULL,prior BLOB,prior_descriptor TEXT);
 CREATE TABLE IF NOT EXISTS preferences(id TEXT PRIMARY KEY,last_command TEXT NOT NULL);";
 
 #[cfg(test)]

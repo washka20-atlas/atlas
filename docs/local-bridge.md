@@ -39,6 +39,8 @@ On a Mac with Atlas installed, `python3 bridge.py browser` reports the local lib
 
 ## Connect a trusted local MCP client
 
+[Подключение через atlas.tools, режимы, команды SDK, правка и отмена](mcp-sdk.md)
+
 Run [mcp.py](../mcp.py) over stdio. Pass the absolute path of the folder where you want the file tools to work. Use an MCP client with the initialization handshake, for example one supporting `2025-11-25`.
 
 ```json
@@ -54,9 +56,8 @@ Run [mcp.py](../mcp.py) over stdio. Pass the absolute path of the folder where y
 | `read_screen` | Read HTML and its SHA-256 digest |
 | `put_screen` | Create a screen or edit with the current `expected_sha256` |
 | `get_view` | Read the last view written by the connected tab |
-| `show_screen` | Focus a screen, play it or fit the board |
 | `export_html` | Write a portable board in the adjacent `exports/` folder |
-| `get_browser_url` | Find or start the Mac app and return its loopback URLs |
+| `get_browser_url` | Read loopback URLs only when the Mac app is already running |
 
 Directory reads, writes and exports work independently of the browser. The process also includes library and review tools. Only grant it to a client you trust with those operations.
 
@@ -90,4 +91,4 @@ Choose **Select for MCP** in a personal project to point the review tools at thi
 2. Submit `mark_comment_ready` with the selected `board_id`, `note_id` and comment `revision`. Include `variant_id`, `expected_sha256` and a short `summary` to pin the proposed version.
 3. Open the comparison from the comment. Accept it or return it with a reason. The MCP client can read the outcome and revision. If a resource changes later, the original approval still refers to the saved version.
 
-Disconnecting the review selection keeps comments and history. It does not revoke a trusted process's separate library access. To stop that access, disconnect the MCP server in the client.
+Disconnecting the review selection keeps comments and history. It does not revoke a trusted process's separate library access. To stop that access, disable or remove `atlas.tools`, or disconnect the MCP server in the client.

@@ -136,16 +136,17 @@
     row.append(copy,control);root.append(row);
     return control;
   }
-  function details(content,actions,signal,inPreferences=false){
+  function details(content,actions,signal,openPlugins){
     const root=node('div','au-view');
     const top=node('div','au-top'),info=node('div','au-info');
-    const heading=node(inPreferences?'h3':'h2','au-heading');
+    const heading=node('h3','au-heading');
     const versions=node('div','au-versions');
     info.append(heading,versions);top.append(logo,info);
     const check=button('au-check','Проверить обновления',()=>start('check'));
     const checked=node('div','au-last');
     const controls=node('div','au-controls');
-    const plugins=button('au-plugins','',()=>send('plugins'));
+    const plugins=button('au-plugins','',openPlugins);
+    plugins.hidden=!window.atlasExtensions;
     plugins.dataset.noI18n='';
     controls.append(checked,plugins,check);
     const error=node('p','au-error');error.setAttribute('role','alert');
@@ -160,22 +161,11 @@
     footer.append(restart,install);
     actions.append(footer);
 
-    let automatic,betaEnabled,warning;
-    root.append(top);
-    if(inPreferences){
-      automatic=preferenceSwitch(root,'Автоматическая проверка',
-        'Раз в 12 часов Атлас проверяет новые версии на GitHub. Установку запускаете вы.','enable','disable');
-      betaEnabled=preferenceSwitch(root,'Получать бета-версии',betaRisk,'betaOn','betaOff');
-      root.append(controls);
-    }else{
-      heading.id='au-heading';heading.tabIndex=-1;
-      const close=button('au-close','',()=>content.closest('dialog').close());
-      close.setAttribute('aria-label','Закрыть');close.append(mark('close'));top.append(close);
-      warning=node('p','au-beta-warning',betaRisk);
-      root.append(warning);
-    }
-    root.append(error,notesHeading,notes);
-    if(!inPreferences)root.append(controls);
+    const automatic=preferenceSwitch(root,'Автоматическая проверка',
+      'Раз в 12 часов Атлас проверяет новые версии на GitHub. Установку запускаете вы.','enable','disable');
+    const betaEnabled=preferenceSwitch(root,'Получать бета-версии',betaRisk,'betaOn','betaOff');
+    root.prepend(top);
+    root.append(controls,error,notesHeading,notes);
     content.append(root);
     const status=node('span','au-live');
     status.setAttribute('role','status');
@@ -200,10 +190,8 @@
       check.disabled=!!(checking||installing);
       plugins.textContent=window.atlasLanguage.lang==='en'?'Plugins…':'Плагины…';
       check.textContent=checking?'Проверяем обновления…':'Проверить обновления';
-      if(inPreferences){
-        automatic.disabled=betaEnabled.disabled=!ready||check.disabled;
-        automatic.checked=!!enabled;betaEnabled.checked=state.betaEnabled;
-      }else warning.hidden=!beta;
+      automatic.disabled=betaEnabled.disabled=!ready||check.disabled;
+      automatic.checked=!!enabled;betaEnabled.checked=state.betaEnabled;
       status.replaceChildren();
       if(lastChecked)status.append(node('span','','Последняя проверка'),' ',window.atlasLanguage.date(lastChecked,'time'));
       check.setAttribute('aria-busy',String(!!checking));
@@ -226,28 +214,19 @@
     },{once:true});
   }
   // A native menu command can arrive while a clean profile is still loading.
-  let preparing=!!window.createAtlasSetup&&!document.getElementById('atlasSetup'),pendingOpen=false;
+  let preparing=!!window.createAtlasSetup&&window.atlasScope.services.lessons&&!document.getElementById('atlasSetup'),pendingOpen=false;
   window.addEventListener('atlas-setup-change',()=>{
     preparing=false;
     if(pendingOpen){pendingOpen=false;open();}
   },{once:true});
   function open(){
-    if(document.querySelector('dialog[open]'))return;
-    if(preparing){pendingOpen=true;return;}
-    const modal=node('dialog','au-dialog');
-    modal.id='atlasUpdateDialog';modal.setAttribute('aria-labelledby','au-heading');
-    const content=node('div','au-content'),actions=node('div','au-actions');
-    const events=new AbortController();
-    modal.append(content,actions);
-    details(content,actions,events.signal);
-    modal.onclose=()=>{events.abort();modal.remove();};
-    document.body.append(modal);modal.showModal();
-    modal.querySelector('.au-heading').focus({preventScroll:true});
-    send('state');
+    if(document.querySelector('dialog[open]:not(#atlasPreferences,#atlasPaused)'))return;
+    if(preparing&&window.atlasScope.services.lessons&&!document.getElementById('library')){pendingOpen=true;return;}
+    window.atlasPreferences.open('updates',document.body.classList.contains('library')?'':window.currentCatalogKey?.());
   }
   window.atlasUpdates=Object.freeze({
-    preferences(form,actions,signal){
-      details(form,actions,signal,true);
+    preferences(form,actions,signal,openPlugins){
+      details(form,actions,signal,openPlugins);
       send('state');
     }
   });

@@ -42,6 +42,8 @@ def write(db,space,key,value):
 
 def check_inplace(pkg,src,html=None):
     path=src['file']
+    if src.get('plugin') or src.get('original'):
+        raise ValueError('У этого элемента есть отдельный оригинал. Откройте его в подходящем редакторе.')
     if (sum(s['file']==path for s in pkg['screens'])!=1 or
             any(r['screen']['file']==path for r in pkg.get('removedScreens',[]))):
         raise ValueError('Этот файл используется несколькими экранами. Создайте вариант рядом.')
@@ -220,7 +222,7 @@ def run(db,root,board,path,args,*,inplace=False,journal=None):
     res=change(pkg,args,inplace=inplace)
     if args['action']!='read':
         if space=='items':
-            row.update(package=pkg,count=len(pkg['screens']),kind='board',time=int(time.time()*1000))
+            row.update(package=pkg,count=len(pkg['screens']),kind=row.get('kind','board') if inplace else 'board',time=int(time.time()*1000))
             write(db,space,key,row)
         else:
             write(db,space,key,pkg)

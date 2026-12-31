@@ -5,7 +5,7 @@ const os = require('node:os');
 const { pathToFileURL } = require('node:url');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
-const playwright = require(process.env.ATLAS_PLAYWRIGHT || 'playwright');
+const playwright = require('./browser.cjs');
 
 async function workspace(browser, temp) {
   const root = path.resolve(__dirname, '..'), web = path.join(temp, 'web'), dir = path.join(web, 'workspace');

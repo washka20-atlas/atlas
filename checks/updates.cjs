@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 const path=require('node:path');
 const release=require('../macOS/ReleaseNotes.json');
 const engine=process.env.ATLAS_ENGINE||'chromium';
-const pw=require(process.env.ATLAS_PLAYWRIGHT||'playwright')[engine];
+const pw=require('./browser.cjs')[engine];
 
 function nativeMock(latest){
   if(window!==window.top)return;
@@ -66,7 +66,7 @@ async function run(){
       external.push(target);return route.abort();
     });
     await page.addInitScript(nativeMock,release.version);
-    const badge=page.locator('#atlasUpdateButton'),modal=page.locator('#atlasUpdateDialog');
+    const badge=page.locator('#atlasUpdateButton'),modal=page.locator('#atlasPreferences[open]');
     const config=page.locator('#atlasPreferences');
     const emit=patch=>page.evaluate(p=>window.updaterFixture.emit(p),patch);
     const count=action=>page.evaluate(value=>window.updaterFixture.calls.filter(c=>c===value).length,action);
@@ -113,8 +113,8 @@ async function run(){
     await shot('hub');
     await badge.click();
     await modal.getByText('Доступно обновление',{exact:true}).waitFor();
-    await button(modal,'Плагины…').click();
-    assert.equal(await count('plugins'),1);
+    assert.ok(await modal.locator('.au-plugins').isHidden());
+    assert.equal(await count('plugins'),0);
     assert.equal(await count('install'),0);
     assert.equal(await modal.locator('.au-versions').textContent(),'0.4.3 → '+release.version);
     await shot('release');
@@ -125,8 +125,8 @@ async function run(){
     await page.setViewportSize({width:320,height:530});
     assert.ok(await modal.evaluate(d=>d.scrollWidth<=d.clientWidth&&d.querySelector('.au-install').getBoundingClientRect().bottom<=innerHeight));
     await shot('narrow');
-    await modal.locator('.au-content').evaluate(n=>{n.scrollTop=n.scrollHeight;});
-    assert.ok(await modal.locator('.au-close').evaluate(n=>n.getBoundingClientRect().top>=0));
+    await modal.locator('form.ap-content').evaluate(n=>{n.scrollTop=n.scrollHeight;});
+    assert.ok(await modal.locator('.ap-close').evaluate(n=>n.getBoundingClientRect().top>=0));
     await page.keyboard.press('Escape');
     await modal.waitFor({state:'detached'});
     assert.equal(await count('install'),0);
@@ -186,7 +186,7 @@ async function run(){
     assert.equal(await badge.getAttribute('aria-label'),'Update '+release.version);
     await badge.click();
     await modal.locator('.au-notes').filter({hasText:'The canvas remembers'}).waitFor();
-    assert.equal(await modal.locator('.au-plugins').innerText(),'Plugins…');
+    assert.ok(await modal.locator('.au-plugins').isHidden());
     await shot('release-en');
     await page.keyboard.press('Escape');await modal.waitFor({state:'detached'});
     await page.evaluate(()=>window.atlasLanguage.set('ru'));

@@ -6,6 +6,7 @@ import re
 import subprocess
 import sqlite3
 import time
+import sys
 from contextlib import closing
 from pathlib import Path
 from urllib.parse import quote
@@ -23,7 +24,8 @@ SCREENS = {'type': 'array', 'minItems': 1, 'items': {
 }}
 ACTIONS = {'read_board_screen': 'read', 'create_screen_variant': 'create', 'edit_screen_variant': 'edit'}
 LINKED = (*ACTIONS, 'get_review_context', 'mark_comment_ready')
-WRITES = ('library_create', 'library_append', 'library_rename', 'library_variant',
+INPLACE = ('library_edit', 'library_undo')
+WRITES = (*INPLACE, 'library_create', 'library_append', 'library_rename', 'library_variant',
           'create_screen_variant', 'edit_screen_variant', 'mark_comment_ready')
 
 
@@ -35,12 +37,27 @@ def specs(spec):
         spec('library_create', 'Create one local board from standalone HTML screens. Supply html or a relative .html workspace_file per screen. Combine path with get_browser_url origin.', {'title': TEXT, 'screens': SCREENS}, ['title', 'screens']),
         spec('library_append', 'Append new standalone screens to an explicit library board in order. Never replaces existing IDs. Get revision via library_read.', {**edit, 'screens': SCREENS}, [*edit, 'screens']),
         spec('library_rename', 'Change the library display title. Requires revision from library_read.', {**edit, 'title': TEXT}, [*edit, 'title']),
+        spec('library_edit', 'Edit the original HTML of a personal screen in place. Read board revision and screen hash via library_read first. A conflict requires human review. For a separate copy use library_variant only on request.',
+             {**edit, 'screen_id': TEXT, 'expected_sha256': {'type': 'string', 'pattern': '^[0-9a-f]{64}$'}, 'html': TEXT},
+             [*edit, 'screen_id', 'expected_sha256', 'html']),
+        spec('library_undo', 'Undo one in-place edit of a personal HTML screen. Requires the backup_id returned by library_edit and the current revision and hash. Refuses subsequent changes to this screen.',
+             {**edit, 'screen_id': TEXT, 'expected_sha256': {'type': 'string', 'pattern': '^[0-9a-f]{64}$'}, 'backup_id': TEXT},
+             [*edit, 'screen_id', 'expected_sha256', 'backup_id']),
         spec('library_variant', 'Create a copy next to the source by ID or edit only an existing variant. Read fresh revision and expected_sha256 via library_read.', {**edit, 'screen_id': TEXT, 'expected_sha256': TEXT, 'action': {'type': 'string', 'enum': ['create', 'edit']}, 'html': TEXT}, [*edit, 'screen_id', 'action', 'expected_sha256'])
     ]
 
 
+def shared(db, bid):
+    if bid.startswith('shared-'):
+        return True
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='team_rooms'").fetchone():
+        return False
+    return bool(db.execute('SELECT 1 FROM team_rooms WHERE board=?', (bid,)).fetchone())
+
+
 def info(db, bid):
-    if bid.startswith("shared-"):return None
+    if shared(db, bid) or bid.startswith('disk:') or bid == 'board:atlas-desktop-workspace':
+        return None
     row = db.execute("""SELECT i.rev,coalesce(m.rev,0),m.body,
         json_extract(cast(i.body as text),'$.title'),json_extract(cast(i.body as text),'$.count')
         FROM records i LEFT JOIN records m ON m.space='library-meta' AND i.k=m.k
@@ -51,8 +68,11 @@ def info(db, bid):
     meta = json.loads(body) if body else {}
     if meta.get('trashed') or meta.get('purged'):
         return None
+    draft = db.execute("SELECT rev FROM records WHERE space='drafts' AND k=?",
+                       ('atlas-library-view:/index.html:' + bid + ':draft',)).fetchone()
+    revision = f'{rev}.{meta_rev}' + (f'.{draft[0]}' if draft else '')
     return {'board_id': bid, 'title': meta.get('title') or title, 'count': count,
-            'revision': f'{rev}.{meta_rev}', 'path': '/index.html?item=' + quote(bid, safe='')}
+            'revision': revision, 'path': '/index.html?item=' + quote(bid, safe='')}
 
 
 def prepare(root, screens):
@@ -102,7 +122,12 @@ def append(snap, batch):
 def inspect(db, root, board, args):
     bid, path = board['board_id'], board['path']
     if 'screen_id' in args:
-        return {**board, **variants.run(db, root, bid, path, {'action': 'read', 'screen_id': args['screen_id']})}
+        data = variants.run(db, root, bid, path, {'action': 'read', 'screen_id': args['screen_id']})
+        screen = data['screen']
+        if board['revision'].count('.') == 1 and screen.get('id') == args['screen_id']:
+            data['sdk_selection'] = dict(document=bid, screen=screen['id'], title=screen.get('title', screen['file']),
+                                         revision=int(board['revision'].split('.')[0]))
+        return {**board, **data}
     snap = projects.current(db, root, bid, path)
     pkg = snap['package']
     board['screens'] = [{**s, 'id': sid, 'sha256': variants.digest(pkg['files'][s['file']])}
@@ -134,11 +159,27 @@ def execute(db, root, name, args, batch, *, personal_backups=True):
         raise ValueError('Холст изменился. Обновите данные через library_read.')
     snap = projects.current(db, root, bid, board['path'])
     snap['title'] = board['title']
+    if name in INPLACE:
+        screen = projects.screen_index(snap['package']).get(args['screen_id'])
+        if not screen or Path(screen['file']).suffix.lower() not in ('.html', '.htm'):
+            raise ValueError('Выберите существующий HTML-экран личной доски.')
+        if variants.digest(snap['package']['files'][screen['file']]) != args['expected_sha256']:
+            raise ValueError('Экран изменился. Обновите данные через library_read.')
+        if name == 'library_undo':
+            args = dict(args, html=projects.prior_html(db, bid, args))
+        if not args['html'].strip():
+            raise ValueError('Нужен HTML экрана.')
+        variants.check_inplace(snap['package'], screen, args['html'])
     from macOS import backups
     if personal_backups:backups.before_ai(db, root, bid)
-    backup = projects.save_version(db, bid, 'Перед изменением · ' + board['title'][:130], 'backup', snap, author='MCP')
+    if name in INPLACE:
+        backup = projects.save_edit(db, bid, snap, args['screen_id'], args['html'])
+    else:
+        backup = projects.save_version(db, bid, 'Перед изменением · ' + board['title'][:130], 'backup', snap, author='MCP')
     extra = {}
-    if name == 'library_rename':
+    if name in INPLACE:
+        extra = variants.run(db, root, bid, board['path'], {**args, 'action': 'edit'}, inplace=True)
+    elif name == 'library_rename':
         meta = variants.record(db, 'library-meta', bid) or {'id': bid}
         meta['title'] = reviews.text(args, 'title', 160)
         variants.write(db, 'library-meta', bid, meta)
@@ -159,6 +200,8 @@ def linked(db, root, name, args, journal=None, *, personal_backups=True):
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='review_selection'").fetchone():
             return {'selected': None, 'board_id': args.get('board_id'), 'comments': []}
         result = reviews.context(db)
+        if result.get('board_id') and shared(db, result['board_id']):
+            raise ValueError('Используйте доступ на срок задания.')
         if args.get('board_id') and args['board_id'] != result['board_id']:
             raise ValueError('Этот холст не подключён к MCP.')
         if result.get('selected') and result['comments']:
@@ -166,6 +209,8 @@ def linked(db, root, name, args, journal=None, *, personal_backups=True):
         return result
 
     bid = args['board_id']
+    if shared(db, bid):
+        raise ValueError('Используйте доступ на срок задания.')
     bound = db.execute('SELECT board,body FROM review_selection WHERE slot=1').fetchone()
     if not bound or bound[0] != bid:
         raise ValueError('Выбран другой холст.')
@@ -198,9 +243,13 @@ def run_write(database, request, *, personal_backups=True):
         with closing(sqlite3.connect(uri, uri=True)) as db, db:
             db.execute('BEGIN IMMEDIATE')
             bid = args.get('board_id')
-            if bid and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='team_rooms'").fetchone():
-                if db.execute('SELECT 1 FROM team_rooms WHERE board=?', (bid,)).fetchone():
-                    raise ValueError('Используйте доступ на срок задания.')
+            if bid and shared(db, bid):
+                raise ValueError('Используйте доступ на срок задания.')
+            protected=getattr(sys, 'frozen', False) or has_registry(database)
+            if protected:
+                import mcp_sdk
+                mcp_sdk.require_mode(database.parent)
+                check_tools(database, name)
             journal = None
             if op:
                 fingerprint = projects.signature(request)
@@ -230,12 +279,21 @@ def run_write(database, request, *, personal_backups=True):
                     if row and row[0] == fingerprint:
                         return json.loads(row[1])
                 db.execute('INSERT INTO legacy_operations VALUES (?,?,?)', (op, fingerprint, projects.packed(result)))
+            if protected and name in INPLACE:
+                # Backups and large edits can outlive a permission. Raising here rolls back the edit and its history.
+                mcp_sdk.require_mode(database.parent)
+                check_tools(database,name)
             return result
     except sqlite3.Error as err:
         raise ValueError('Ошибка локальной библиотеки Атласа: ' + str(err)) from err
 
 
 def installed_core():
+    if getattr(sys, 'frozen', False):
+        core = Path(os.environ.get('ATLAS_TRUSTED_CORE') or Path(sys.executable).with_name('atlas-core'))
+        if not core.is_file() or core.is_symlink() or not os.access(core, os.X_OK):
+            raise ValueError('Встроенное ядро Атласа недоступно.')
+        return core
     from desktop_link import installed_app
     app = installed_app((Path.home() / 'Applications', Path('/Applications')))
     if not app:
@@ -254,19 +312,47 @@ def library_path():
     return state.resolve() / 'library.sqlite3'
 
 
-def check_tools(database, name):
-    core=installed_core()
-    if core is None:return {}
+def plugin_request(database, action, **args):
+    core = installed_core()
+    if core is None:
+        raise ValueError('Ядро Атласа недоступно.')
     try:
-        result=subprocess.run([core,database,'plugins'],input=b'{"action":"services"}',
-                              capture_output=True,check=True,timeout=8)
-        flags=json.loads(result.stdout)
-    except (ValueError,OSError,subprocess.SubprocessError) as error:
+        result = subprocess.run([core, database, 'plugins'], input=projects.packed(dict(action=action, **args)),
+                                capture_output=True, check=True, timeout=8)
+        return json.loads(result.stdout)
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
         raise ValueError('Не удалось проверить доступ к инструментам Атласа.') from error
-    if not isinstance(flags,dict) or flags.get('tools') is not True:
-        raise ValueError('Инструменты выключены на этом Mac.')
-    if name=='get_review_context' and flags.get('discussions') is not True:
-        raise ValueError('Обсуждения выключены на этом Mac.')
+
+
+def has_registry(database):
+    return any(path.exists() or path.is_symlink() for path in
+               (database.parent/'Plugins.sqlite3', database.parent/'Plugins.test.sqlite3'))
+
+
+def pre_sdk():
+    """An installed 0.4 or early 0.5 desktop does not know extension or in-place commands."""
+    if getattr(sys, 'frozen', False):
+        return False
+    from desktop_link import installed_app
+    app = installed_app((Path.home() / 'Applications', Path('/Applications')))
+    if not app:
+        return False
+    version = plistlib.loads((app / 'Contents/Info.plist').read_bytes())['CFBundleShortVersionString']
+    return bool(re.fullmatch(r'0\.(?:[0-4]\.\d+|5\.[0-3])', version))
+
+
+def check_tools(database, name):
+    from mcp_sdk import Failure
+    if installed_core() is None:
+        desktop = Path.home()/'Library/Application Support/AtlasCanvas'
+        if has_registry(database) or (sys.platform == 'darwin' and database.parent == desktop.resolve() and not pre_sdk()):
+            raise Failure('denied', 'Недоступно ядро для проверки прав.', 'Проверьте установку Атласа.')
+        return {}
+    flags = plugin_request(database, 'services')
+    if not isinstance(flags, dict) or flags.get('tools') is not True:
+        raise Failure('denied', 'Инструменты выключены на этом Mac.', 'Включите пакет atlas.tools в настройках.')
+    if name in ('get_review_context', 'mark_comment_ready') and flags.get('discussions') is not True:
+        raise Failure('denied', 'Обсуждения выключены на этом Mac.', 'Включите пакет atlas.discussions.')
     return flags
 
 
@@ -285,8 +371,10 @@ def call(workspace, name, args):
             request['operation_id'] = request['args'].pop('operation_id')
         core = installed_core()
         if core is None:
+            check_tools(database, name)
             return run_write(database, request)
-        process = subprocess.run([core, database, 'legacy-write'], input=projects.packed(request), stdout=subprocess.PIPE)
+        process = subprocess.run([core, database, 'legacy-write'], input=projects.packed(request),
+                                 capture_output=True, timeout=60)
         if process.returncode:
             raise ValueError('Ядро не подтвердило запись. Проверьте состояние библиотеки.')
         response = json.loads(process.stdout)
@@ -300,6 +388,11 @@ def call(workspace, name, args):
             if name in LINKED:
                 return linked(db, workspace.parent, name, args)
             result=execute(db, workspace.parent, name, args, None)
+            if name in ('library_list','library_read') and pre_sdk():
+                # The installed legacy writer accepts only the item and metadata revisions.
+                for board in result if isinstance(result,list) else [result]:
+                    if 'revision' in board:
+                        board['revision']='.'.join(board['revision'].split('.')[:2])
             if name=='library_read' and 'comments' in result and not flags.get('discussions',True):
                 result.update(comments=[],notes={})
             return result

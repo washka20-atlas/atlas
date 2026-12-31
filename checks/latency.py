@@ -35,7 +35,7 @@ def executable(key, default):
 def inputs():
     files = {path: ROOT / path for path in (
         "index.html", "library.html", "library.js", "library.css", "catalog.py", "bridge.py",
-        "checks/clients.cjs", "checks/latency.cjs", "checks/latency.py",
+        "checks/clients.cjs", "checks/latency.cjs", "checks/latency.py", "checks/browser.cjs",
     )}
     for folder, extensions in (("macOS", {".py", ".js", ".css"}), ("ui", {".js", ".css", ".png", ".ttf"})):
         for path in (ROOT / folder).iterdir():
@@ -56,6 +56,7 @@ def fingerprint(files):
 
 
 def freeze(root):
+    subprocess.run(["node", ROOT / "checks/browser.cjs"], check=True)
     # All four modes use one immutable input snapshot, even during development.
     copied = {}
     for name, file in inputs().items():

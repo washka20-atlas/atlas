@@ -17,6 +17,25 @@ sys.path.pop(0)
 
 
 class LibraryStartup(unittest.TestCase):
+    def test_resume_only_an_existing_personal_board_without_trusting_saved_url(self):
+        with tempfile.TemporaryDirectory() as root:
+            store=team_store.Store(Path(root)/'library.sqlite3')
+            server=SimpleNamespace(team=SimpleNamespace(store=store))
+            fallback='/index.html?workspace=1'
+            self.assertEqual(host.resume_canvas(server),fallback)
+            for key,kind,meta in [('a&#b','board',{}),('trashed','board',{'trashed':True}),
+                                  ('gone','board',{'purged':True}),('document','artifact',{}),
+                                  ('shared-old','board',{}),('missing',None,{})]:
+                with self.subTest(key=key):
+                    with store.db() as db:
+                        recent=host.encoded(dict(id=key,path='/index.html?item=another'))
+                        db.execute("INSERT OR REPLACE INTO records VALUES('preferences','recent',1,?)",(recent,))
+                        if kind:
+                            db.execute("INSERT INTO records VALUES('items',?,1,?)",(key,host.encoded(dict(title=key,kind=kind))))
+                            db.execute("INSERT INTO records VALUES('library-meta',?,1,?)",(key,host.encoded(meta)))
+                    expected='/index.html?item=a%26%23b' if key=='a&#b' else fallback
+                    self.assertEqual(host.resume_canvas(server),expected)
+
     def test_stdio_retries_write_without_mutating_arguments(self):
         import mcp
         with tempfile.TemporaryDirectory() as root, patch.dict('os.environ', ATLAS_STATE_DIR=root), \

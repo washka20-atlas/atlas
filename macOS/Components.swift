@@ -34,7 +34,8 @@ final class AppComponents {
         }) else { throw CocoaError(.fileReadCorruptFile) }
     }
     static func required(_ ids:Set<String>)->Set<String> {
-        if ids.isSubset(of:["atlas.selection"]) { return [] }
+        // Third-party selection packages and text editors run in isolated local WebKit views.
+        if !ids.contains(where: { $0.hasPrefix("atlas.") && $0 != "atlas.selection" }) { return [] }
         return ids.contains("atlas.team") ? ["team","desktop"] : ["desktop"]
     }
     var desktop:URL? {

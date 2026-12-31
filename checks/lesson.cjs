@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict');
 const path=require('node:path');
 const engine=process.env.ATLAS_ENGINE||'chromium';
-const web=require(process.env.ATLAS_PLAYWRIGHT||'playwright')[engine];
+const web=require('./browser.cjs')[engine];
 async function run(){
   const browser=await web.launch(engine==='webkit'?{}:{executablePath:process.env.ATLAS_EXECUTABLE});
   const page=await browser.newPage({locale:'ru-RU',viewport:{width:1180,height:738}});

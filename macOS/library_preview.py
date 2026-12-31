@@ -7,7 +7,7 @@ from pathlib import PurePosixPath
 import re
 from urllib.parse import unquote
 
-SCREEN_FIELDS=('id','file','title','width','height','page','flow','section','variantOf')
+SCREEN_FIELDS=('id','file','title','width','height','page','flow','section','variantOf','plugin','original')
 COVER_LIMIT=3
 SEARCH_LIMIT=8
 LARGE_RECORD=1 << 20

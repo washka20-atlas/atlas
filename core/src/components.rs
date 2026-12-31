@@ -218,11 +218,34 @@ impl Store {
         if !self.dir.try_exists()? {
             return Ok(());
         }
-        let keep = ids
+        let mut keep = ids
             .iter()
             .map(|id| self.path(id))
             .collect::<Result<BTreeSet<_>>>()?;
         let _lock = self.lock()?;
+        // Keep one rollback copy for each requested component. During an offline
+        // upgrade, no old tree can be discarded until its replacement verifies.
+        for id in ids {
+            let prefix = format!("{id}-");
+            let mut older = Vec::new();
+            for entry in fs::read_dir(&self.dir)? {
+                let entry = entry?;
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with(&prefix)
+                    && owned_name(&name)
+                    && !keep.contains(&entry.path())
+                    && entry.file_type()?.is_dir()
+                {
+                    older.push((entry.metadata()?.modified()?, entry.path()));
+                }
+            }
+            if !older.is_empty() && self.verified(id).is_err() {
+                keep.extend(older.into_iter().map(|(_, path)| path));
+            } else if let Some((_, path)) = older.into_iter().max() {
+                keep.insert(path);
+            }
+        }
         for entry in fs::read_dir(&self.dir)? {
             let item = entry?;
             let name = item.file_name();

@@ -7,7 +7,7 @@ const {randomUUID} = require('node:crypto');
 const {once} = require('node:events');
 const {client,services,configuredLibrary}=require('./clients.cjs');
 const {waitForRoom}=require('./journey.cjs');
-const pw = require(process.env.ATLAS_PLAYWRIGHT || 'playwright');
+const pw = require('./browser.cjs');
 
 async function checkRoles(browser,owner,peer,item,editor,server,errors){
   await configuredLibrary(peer.origin);

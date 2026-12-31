@@ -77,6 +77,11 @@ cat > "$resources/ru.lproj/InfoPlist.strings" <<'RU'
 RU
 CGO_ENABLED=0 go build -C server -mod=readonly -trimpath -buildvcs=false -o "$net/atlas-sync" ./cmd/atlas-sync
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$stage/rust-target}"
+# Rust panic locations can embed the build account and absolute dependency paths.
+if [[ -n "${RUSTFLAGS:-}" && -z "${CARGO_ENCODED_RUSTFLAGS:-}" ]]; then
+    CARGO_ENCODED_RUSTFLAGS="${RUSTFLAGS// /$'\x1f'}"
+fi
+export CARGO_ENCODED_RUSTFLAGS="${CARGO_ENCODED_RUSTFLAGS:+$CARGO_ENCODED_RUSTFLAGS$'\x1f'}--remap-path-prefix=$HOME=/build/home"$'\x1f'"--remap-path-prefix=$root=/build/atlas"
 cargo build --locked --release --manifest-path internet/Cargo.toml
 install -m 755 "$CARGO_TARGET_DIR/release/atlas-internet" "$net/atlas-internet"
 core_options=(--locked --release --manifest-path core/Cargo.toml)
@@ -93,7 +98,11 @@ for name in artifacts canvas library discussions tasks assistants backups notifi
     unset "$hash_var"
     [[ "$ATLAS_COMPONENT_BUILD" == 0 ]] || continue
     file="atlas.$name.atlasplugin"
-    package="${!package_var-${plugins_dir:+$plugins_dir/$file}}"
+    if [[ -z "${ATLAS_PLUGINS_DIR+x}" && "${ATLAS_PLUGIN_DEV:-0}" != 1 && -f "$src/WorkspaceSDK/$file" ]]; then
+        package="${!package_var-$src/WorkspaceSDK/$file}"
+    else
+        package="${!package_var-${plugins_dir:+$plugins_dir/$file}}"
+    fi
     [[ -n "$package" ]] || continue
     if [[ ! -f "$package" || -L "$package" ]]; then
         echo "Недоступен пакет $file" >&2
@@ -104,6 +113,17 @@ for name in artifacts canvas library discussions tasks assistants backups notifi
     export "$hash_var=$hash"
 done
 unset ATLAS_COMPONENTS_DIGEST
+# The optional desktop component carries the SDK runtime and the four section manifests.
+sdk_dest="$resources"
+if [[ "$ATLAS_COMPONENT_BUILD" == 1 ]]; then sdk_dest="$stage/desktop/Resources"; fi
+install -m 644 "$src/WorkspaceSDK/AtlasPluginHost.js" "$sdk_dest/"
+for name in projects inbox screens boards; do
+    key=$(printf '%s' "$name" | tr '[:lower:]' '[:upper:]')
+    file="atlas.$name.atlasplugin"
+    install -m 644 "$src/WorkspaceSDK/$file" "$sdk_dest/"
+    hash=$(shasum -a 256 "$sdk_dest/$file" | cut -d' ' -f1)
+    export "ATLAS_${key}_HASH=$hash"
+done
 for executable in "$host" "$net/atlas-sync" "$net/atlas-internet"; do
     xcrun lipo "$executable" -verify_arch "$(uname -m)"
     codesign --force --sign - --timestamp=none "$executable"
@@ -130,7 +150,7 @@ xcrun --sdk macosx swiftc -swift-version 5 -O -module-cache-path "$stage/module-
     -target "$(uname -m)-apple-macos14.0" -framework AppKit -framework WebKit -framework UserNotifications \
     -F "$bundle/Contents/Frameworks" -framework Sparkle -Xlinker -rpath -Xlinker '@executable_path/../Frameworks' \
     "$src/main.swift" "$src/Updates.swift" "$src/Recovery.swift" "$src/Components.swift" "$src/Plugins.swift" "$src/PluginManager.swift" \
-    "$src/Artifacts.swift" "$src/PluginUpdates.swift" -o "$bin/Atlas"
+    "$src/Artifacts.swift" "$src/PluginUpdates.swift" "$src/PluginBridge.swift" "$src/WorkspacePlugins.swift" -o "$bin/Atlas"
 
 plutil -lint "$bundle/Contents/Info.plist" "$resources"/{en,ru}.lproj/InfoPlist.strings
 roots=("$bundle/Contents")
